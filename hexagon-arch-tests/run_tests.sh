@@ -9,6 +9,8 @@
 #   ./run_tests.sh --build-only     # Build only, don't run
 #   ./run_tests.sh --qemu           # Run on QEMU instead of hexagon-sim
 #   ./run_tests.sh test_sys_regs    # Run a single test
+#   SIM_ARCH=85 ./run_tests.sh test_pmu   # hexagon-sim for another arch (default 81)
+#   QEMU_MACHINE=V85QA_1 ./run_tests.sh --qemu test_pmu
 #
 # hexagon-sim requires --timing --bypass_idle for L2VIC and QTimer cosim
 # operation (see SDK cosim examples). The cosim config (cosim/q6ss.cfg)
@@ -23,6 +25,7 @@ cd "$SCRIPT_DIR"
 TOOLCHAIN="+nightly"
 TARGET="hexagon-unknown-none-elf"
 SIM="${HEXAGON_SIM:-hexagon-sim}"
+SIM_ARCH="${SIM_ARCH:-81}"
 QEMU="${QEMU:-qemu-system-hexagon}"
 QEMU_MACHINE="${QEMU_MACHINE:-V81QA_1}"
 BUILD_DIR="target/${TARGET}/release"
@@ -86,7 +89,7 @@ for test in "${TESTS[@]}"; do
     if [[ "$USE_QEMU" -eq 1 ]]; then
         output=$(timeout 30 $QEMU -M "$QEMU_MACHINE" -kernel "$binary" -nographic 2>&1) || rc=$?
     else
-        output=$($SIM --mv81 --timing --bypass_idle --cosim_file "$SCRIPT_DIR/cosim/q6ss.cfg" -- "$binary" 2>&1) || rc=$?
+        output=$($SIM --mv${SIM_ARCH} --timing --bypass_idle --cosim_file "$SCRIPT_DIR/cosim/q6ss.cfg" -- "$binary" 2>&1) || rc=$?
     fi
     echo "$output"
 
