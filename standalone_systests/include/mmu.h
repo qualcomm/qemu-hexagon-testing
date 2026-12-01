@@ -414,6 +414,7 @@ enum {
 #define HEX_CAUSE_IMPRECISE_MULTI_TLB_MATCH       0x044
 #define HEX_CAUSE_TLBMISSX_NORMAL                 0x060
 #define HEX_CAUSE_TLBMISSX_NEXTPAGE               0x061
+#define HEX_CAUSE_TLBMISSX_ICINVA                 0x062
 #define HEX_CAUSE_TLBMISSRW_READ                  0x070
 #define HEX_CAUSE_TLBMISSRW_WRITE                 0x071
 
@@ -689,6 +690,7 @@ void my_event_handle_tlbmissx_helper(uint32_t ssr)
 
     switch (cause) {
     case HEX_CAUSE_TLBMISSX_NORMAL:
+    case HEX_CAUSE_TLBMISSX_ICINVA:
         tlbw(entry, entry_num);
         break;
     default:
