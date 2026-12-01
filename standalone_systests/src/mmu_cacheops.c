@@ -88,7 +88,7 @@ static void test_data_cache_ops(void)
      */
     clear_exception_vector(my_exceptions);
     clear_exception_vector(expected_exceptions);
-    set_exception_vector_bit(expected_exceptions, HEX_CAUSE_TLBMISSX_NORMAL);
+    set_exception_vector_bit(expected_exceptions, HEX_CAUSE_TLBMISSX_ICINVA);
     asm volatile("icinva(%0)\n\t" : : "r"((uint32_t)&data + FOUR_MB));
     check_exception_vector(my_exceptions, expected_exceptions);
 #if DEBUG
