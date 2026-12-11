@@ -21,6 +21,8 @@ int32_t bias[64] __attribute__((aligned(256)));
 int8_t weights[128] __attribute__((aligned(128)));
 
 #define OUTPUT_SZ 2048
+_Static_assert(sizeof(reference) == OUTPUT_SZ, "short reference data");
+_Static_assert(sizeof(f8_reference) == OUTPUT_SZ, "short reference data");
 
 uint8_t *vtcm;
 uint8_t *va_vtcm = (uint8_t *)0xf0000000;
