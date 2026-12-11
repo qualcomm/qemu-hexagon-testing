@@ -246,7 +246,7 @@ endif()
 # The negative behavior is selected at QEMU runtime by not using a
 # coprocessor-enabled machine, not by compiling without -mhmx.
 # neg-no-hmx also leaves out the check for an HMX unit, so that it faults.
-set(HMX_FLAGS -mhmx -mv81)
+set(HMX_FLAGS -mhmx)
 
 if(TARGET hmx)
     target_compile_options(hmx PRIVATE ${HMX_FLAGS})

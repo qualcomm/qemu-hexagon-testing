@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
-/* Captured with hexagon-sim -mv81qa_1 */
+/*
+ * Captured with hexagon-sim -mv81qa_1.  Every simulated core with HMX, from
+ * v68 to v85, gives the same bytes for reference[], and every one from v81
+ * with HMX floating point does for f8_reference[].
+ */
 uint8_t reference[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 5, 11, 22, 46, 94, 192, 255, 255, 255,
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0,
