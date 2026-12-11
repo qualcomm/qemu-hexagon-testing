@@ -245,6 +245,7 @@ endif()
 # QEMU builds both hmx and neg-no-hmx from hmx.c with HMX enabled.
 # The negative behavior is selected at QEMU runtime by not using a
 # coprocessor-enabled machine, not by compiling without -mhmx.
+# neg-no-hmx also leaves out the check for an HMX unit, so that it faults.
 set(HMX_FLAGS -mhmx -mv81)
 
 if(TARGET hmx)
@@ -259,6 +260,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hmx.c)
         hexagon
     )
     target_compile_options(neg-no-hmx PRIVATE ${HMX_FLAGS})
+    target_compile_definitions(neg-no-hmx PRIVATE HMX_EXPECT_FAULT)
     target_link_options(neg-no-hmx PRIVATE ${HMX_FLAGS})
     set_target_properties(neg-no-hmx PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
