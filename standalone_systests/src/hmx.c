@@ -26,6 +26,7 @@ int8_t weights[128] __attribute__((aligned(128)));
 #define CFG_COPROC_PRESENT 0x30
 #define CFG_VTCM_BASE 0x38
 #define CFG_HMX_INT8_RATE 0x78
+#define CFG_HMX_FP16_RATE 0x7c
 #define CFG_COPROC_HMX (1 << 2)
 
 /* Exit status when the core has no HMX unit and nothing was tested */
@@ -64,11 +65,35 @@ static int have_hmx(void)
     return (read_cfg_table(CFG_COPROC_PRESENT) & CFG_COPROC_HMX) ||
            read_cfg_table(CFG_HMX_INT8_RATE) != 0;
 }
+
+/* The revisions the reference data has been checked against */
+static int have_reference_data(uint32_t arch_rev)
+{
+    switch (arch_rev) {
+    case 0x68:
+    case 0x69:
+    case 0x73:
+    case 0x75:
+    case 0x79:
+    case 0x81:
+    case 0x85:
+        return 1;
+    default:
+        return 0;
+    }
+}
 #endif
 
 void do_mxclracc()
 {
     asm volatile("mxclracc\n");
+}
+
+static uint32_t get_arch_rev(void)
+{
+    uint32_t rev;
+    asm volatile("%0 = rev\n" : "=r"(rev));
+    return rev & 0xff;
 }
 
 void do_bias_mxmem2(uintptr_t bias_vtcm)
@@ -96,6 +121,8 @@ void do_mxmem_after_cm_sat_ub(uintptr_t output_vtcm, unsigned spatialMask)
                  : "r"(output_vtcm), "r"(spatialMask));
 }
 
+/* F8 needs v81; the rest of the test is built for older cores too. */
+__attribute__((target("arch=hexagonv81")))
 void do_cvt_and_mxmem_f8(uintptr_t output_vtcm, unsigned spatialMask)
 {
     asm volatile("r0 = #0\n"
@@ -136,6 +163,7 @@ int main()
     unsigned asid = 0;
     unsigned aa = 0;
     unsigned vg = 3;
+    uint32_t arch_rev = get_arch_rev();
 
     /*
      * neg-no-hmx is this file built to run into the fault on a core without
@@ -145,6 +173,10 @@ int main()
     if (!have_hmx()) {
         puts("SKIP: no HMX unit");
         return EXIT_SKIP;
+    }
+    if (!have_reference_data(arch_rev)) {
+        printf("FAIL: no HMX reference data for v%lx\n", arch_rev);
+        return 1;
     }
 #endif
 
@@ -192,11 +224,16 @@ int main()
         check32(output_vtcm[i], reference[i]);
     }
 
-    do_mxclracc();
-    memset(output_vtcm, 0, OUTPUT_SZ);
-    do_cvt_and_mxmem_f8((uintptr_t)output_vtcm, spatialMask);
-    for (int i = 0; i < OUTPUT_SZ; i++) {
-        check32(output_vtcm[i], f8_reference[i]);
+    /* Some v81 cores have an HMX unit with no floating point */
+    if (arch_rev >= 0x81 && read_cfg_table(CFG_HMX_FP16_RATE) != 0) {
+        do_mxclracc();
+        memset(output_vtcm, 0, OUTPUT_SZ);
+        do_cvt_and_mxmem_f8((uintptr_t)output_vtcm, spatialMask);
+        for (int i = 0; i < OUTPUT_SZ; i++) {
+            check32(output_vtcm[i], f8_reference[i]);
+        }
+    } else {
+        puts("no HMX F8 on this core: convert not tested");
     }
 
     puts(err ? "FAIL" : "PASS");
