@@ -21,25 +21,50 @@ int32_t bias[64] __attribute__((aligned(256)));
 int8_t weights[128] __attribute__((aligned(128)));
 
 #define OUTPUT_SZ 2048
+
+/* Configuration table offsets */
+#define CFG_COPROC_PRESENT 0x30
+#define CFG_VTCM_BASE 0x38
+#define CFG_HMX_INT8_RATE 0x78
+#define CFG_COPROC_HMX (1 << 2)
+
+/* Exit status when the core has no HMX unit and nothing was tested */
+#define EXIT_SKIP 77
+
 _Static_assert(sizeof(reference) == OUTPUT_SZ, "short reference data");
 _Static_assert(sizeof(f8_reference) == OUTPUT_SZ, "short reference data");
 
 uint8_t *vtcm;
 uint8_t *va_vtcm = (uint8_t *)0xf0000000;
 
-uint8_t *get_vtcm_base()
+static uint32_t read_cfg_table(uint32_t offset)
 {
-    unsigned char *vtcm_base = NULL;
+    uint32_t val;
     asm volatile("r1 = cfgbase\n"
                  "r1 = asl(r1, #5)\n"
-                 "r2 = #0x38\n"
-                 "r1 = memw_phys(r2, r1)\n"
-                 "%0 = asl(r1, #16)\n"
-                 : "=r"(vtcm_base)
-                 :
-                 : "r1", "r2");
-    return vtcm_base;
+                 "%0 = memw_phys(%1, r1)\n"
+                 : "=r"(val)
+                 : "r"(offset)
+                 : "r1");
+    return val;
 }
+
+uint8_t *get_vtcm_base()
+{
+    return (uint8_t *)(read_cfg_table(CFG_VTCM_BASE) << 16);
+}
+
+#ifndef HMX_EXPECT_FAULT
+/*
+ * Newer cores flag HMX in the coprocessor mask.  Older ones leave that bit
+ * clear and only report a non-zero INT8 rate.
+ */
+static int have_hmx(void)
+{
+    return (read_cfg_table(CFG_COPROC_PRESENT) & CFG_COPROC_HMX) ||
+           read_cfg_table(CFG_HMX_INT8_RATE) != 0;
+}
+#endif
 
 void do_mxclracc()
 {
@@ -111,6 +136,17 @@ int main()
     unsigned asid = 0;
     unsigned aa = 0;
     unsigned vg = 3;
+
+    /*
+     * neg-no-hmx is this file built to run into the fault on a core without
+     * HMX, so it must not check first.
+     */
+#ifndef HMX_EXPECT_FAULT
+    if (!have_hmx()) {
+        puts("SKIP: no HMX unit");
+        return EXIT_SKIP;
+    }
+#endif
 
     vtcm = get_vtcm_base();
     add_translation_extended(1, va_vtcm, (uint64_t)vtcm, pageSizeEnum, perms,
