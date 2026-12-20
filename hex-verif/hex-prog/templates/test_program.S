@@ -12,6 +12,19 @@ main:
     { memd(r29+#32) = r23:22 }
     { memd(r29+#24) = r25:24 }
     { memd(r29+#16) = r27:26 }
+{% if threads > 1 -%}
+// Start the extra hardware threads before `init` (thread_create clobbers
+// r28) and wait for them: their results are in memory by the first checkpoint.
+{% for t in 1..threads -%}
+    { r0 = ##thread_main }
+    { r1 = ##tstack+{{ t * 4096 - 64 }} }
+    { r2 = #{{ t }} }
+    { r3 = #{{ t }} }
+    { call thread_create }
+{% endfor -%}
+    { r0 = #{{ thread_mask }} }
+    { call thread_join }
+{% endif -%}
     { call init }
     { call body }
     { r17:16 = memd(r29+#56) }
@@ -93,6 +106,55 @@ test_end:
 {% for f in functions -%}
 {{ f }}
 {% endfor -%}
+{% if threads > 1 -%}
+
+// Entry point of the extra hardware threads: r0 = thread index (1..).
+// Runs its own register-only packets from its own initial registers, bumps a
+// shared counter with locked accesses, dumps r0-r27, p3:0 and usr into
+// `thread_dump` and stops.
+.globl thread_main
+.type thread_main, @function
+thread_main:
+    { r28 = r0 }
+    { r1 = #0 }
+    { usr = r1 }
+    { r27 = ##thread_init }
+    { r27 = addasl(r27,r28,#7) }
+    { r27 = add(r27,#-128) }
+{% for k in 0..13 -%}
+    { r{{ 2 * k + 1 }}:{{ 2 * k }} = memd(r27+#{{ 8 * k }}) }
+{% endfor -%}
+    { r26 = memw(r27+#104) }
+    { r27 = memw(r27+#108) }
+    { p0 = cmp.eq(r0,r0) }
+    { p1 = cmp.gt(r0,r1) }
+    { p2 = cmp.eq(r2,r3) }
+    { p3 = cmp.gt(r4,r5) }
+{% for pkt in thread_packets -%}
+{{ pkt }}
+{% endfor -%}
+    { r28 = add(r28,#-1) }
+    { r28 = asl(r28,#7) }
+    { r28 = add(r28,##thread_dump) }
+{% for k in 0..14 -%}
+    { memd(r28+#{{ 8 * k }}) = r{{ 2 * k + 1 }}:{{ 2 * k }} }
+{% endfor -%}
+    { r0 = p3:0 }
+    { memw(r28+#112) = r0 }
+    { r0 = usr }
+    { memw(r28+#116) = r0 }
+    { r2 = ##shared_counter }
+    { r3 = #50 }
+.Lthr_inc:
+    { r0 = memw_locked(r2) }
+    { r0 = add(r0,#1) }
+    { memw_locked(r2,p0) = r0 }
+    { if (!p0) jump .Lthr_inc }
+    { r3 = add(r3,#-1) }
+    { p0 = cmp.gt(r3,#0) }
+    { if (p0) jump .Lthr_inc }
+    { jump thread_stop }
+{% endif -%}
 
 // Checksum the data regions into `mem_crc` (two words per region),
 // preserving every register but r31.
@@ -123,7 +185,28 @@ crc_all:
 {{ dump_data }}.balign 8
 .globl mem_crc
 mem_crc:
-    .space 64
+    .space 32
+{% if threads > 1 -%}
+// Read together with `mem_crc` by the harness (contiguous).
+.globl thread_dump
+thread_dump:
+    .space {{ (threads - 1) * 128 }}
+.globl shared_counter
+shared_counter:
+    .word 0
+    .word 0
+.balign 16
+tstack:
+    .space {{ threads * 4096 }}
+.balign 8
+thread_init:
+{% for t in thread_init -%}
+{% for w in t.words -%}
+    .word {{ w }}
+{% endfor -%}
+    .space 16
+{% endfor -%}
+{% endif -%}
 crc_save:
     .space 24
 

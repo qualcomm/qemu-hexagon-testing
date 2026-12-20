@@ -9,7 +9,7 @@ use hex_prog::dump::{
     record_bytes, CTL_OFFSET, CTL_REGS, GPR_OFFSET, LINE_PREFIX, MAGIC, SCALAR_BYTES, VECTOR_BYTES,
 };
 
-use crate::lldb_script::RegisterState;
+use crate::lldb_script::{RegisterState, CRC_WORDS};
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
@@ -83,8 +83,13 @@ fn parse_record(bytes: &[u8]) -> Option<RegisterState> {
         }
     }
     for (i, w) in bytes[rec..].chunks(4).enumerate() {
+        let name = if i < CRC_WORDS {
+            format!("crc{}", i)
+        } else {
+            format!("thr{}", i - CRC_WORDS)
+        };
         regs.push((
-            format!("crc{}", i),
+            name,
             format!("0x{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])),
         ));
     }
@@ -147,6 +152,14 @@ mod tests {
         assert!(get(&states[0], "v3").ends_with("7f"));
         assert_eq!(get(&states[0], "v3").len(), 2 + 256);
         assert!(get(&states[0], "q1").ends_with("0201"));
+    }
+
+    #[test]
+    fn extra_words_are_thread_dumps() {
+        let mut b = record(false);
+        b.extend_from_slice(&7u32.to_le_bytes());
+        let states = parse_direct_output(&line(&b));
+        assert_eq!(get(&states[0], "thr0"), "0x00000007");
     }
 
     #[test]

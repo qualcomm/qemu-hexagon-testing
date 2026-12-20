@@ -298,6 +298,7 @@ pub fn run_side(
     work_dir: &Path,
     tag: &str,
     checkpoints: usize,
+    extra_words: usize,
     timeout: Duration,
 ) -> Result<SideRun> {
     if driver == Driver::Direct {
@@ -308,7 +309,7 @@ pub fn run_side(
     match side {
         Side::Sim => {
             let script = work_dir.join(format!("{}_debug.lldb", tag));
-            std::fs::write(&script, generate_sim_script(checkpoints))?;
+            std::fs::write(&script, generate_sim_script(checkpoints, extra_words))?;
             let mut cmd = Command::new(lldb);
             cmd.arg("-b").arg("-s").arg(&script).arg(elf);
             let (lldb_output, timed_out) = run_with_timeout(cmd, timeout)?;
@@ -328,7 +329,10 @@ pub fn run_side(
             let result = (|| -> Result<(String, bool)> {
                 wait_for_socket(&mut qemu, &socket)?;
                 let script = work_dir.join(format!("{}_debug.lldb", tag));
-                std::fs::write(&script, generate_qemu_script(checkpoints, &socket))?;
+                std::fs::write(
+                    &script,
+                    generate_qemu_script(checkpoints, extra_words, &socket),
+                )?;
                 let mut cmd = Command::new(lldb);
                 cmd.arg("-b").arg("-s").arg(&script).arg(elf);
                 run_with_timeout(cmd, timeout)
@@ -409,11 +413,17 @@ mod tests {
             for side in &sides {
                 let t = Duration::from_secs(60);
                 let d =
-                    run_side(side, Driver::Direct, "v73", &lldb, elf, &work, "d", 0, t).unwrap();
+                    run_side(side, Driver::Direct, "v73", &lldb, elf, &work, "d", 0, 0, t).unwrap();
                 let direct = parse_direct_output(&d.lldb_output);
                 if direct.is_empty() {
                     continue; // faulting program: no dumps to compare
                 }
+                // the thread-dump words after mem_crc are part of both
+                let extra = direct[0]
+                    .registers
+                    .iter()
+                    .filter(|(n, _)| n.starts_with("thr"))
+                    .count();
                 let l = run_side(
                     side,
                     Driver::Lldb,
@@ -423,6 +433,7 @@ mod tests {
                     &work,
                     "l",
                     direct.len(),
+                    extra,
                     t,
                 )
                 .unwrap();

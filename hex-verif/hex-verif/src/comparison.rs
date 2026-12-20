@@ -52,7 +52,10 @@ pub fn is_comparable_register(name: &str) -> bool {
     }
 
     // Memory checksums and derived stack values.
-    if let Some(suffix) = name.strip_prefix("crc") {
+    if let Some(suffix) = name
+        .strip_prefix("crc")
+        .or_else(|| name.strip_prefix("thr"))
+    {
         return suffix.parse::<u32>().is_ok();
     }
     if matches!(name, "sp_delta" | "fp_minus_sp") {

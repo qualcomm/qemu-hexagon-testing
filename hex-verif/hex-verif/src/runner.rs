@@ -237,6 +237,11 @@ fn run_single_iteration(
         toolchain: config.toolchain.clone(),
         hvx: recipe.hvx,
         checkpoints: recipe.num_iterations,
+        extra_words: if recipe.threads > 1 {
+            (recipe.threads - 1) * hex_prog::template::THREAD_DUMP_WORDS + 1
+        } else {
+            0
+        },
         timeout: config.timeout,
         driver: config.driver,
     };

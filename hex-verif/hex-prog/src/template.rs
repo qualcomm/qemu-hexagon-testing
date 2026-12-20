@@ -81,11 +81,24 @@ struct TestProgramTemplate<'a> {
     vtcm_base: String,
     packets: &'a [String],
     functions: &'a [String],
+    threads: usize,
+    thread_packets: Vec<String>,
+    thread_init: Vec<ThreadInit>,
+    /// Bitmask of started threads, for `thread_join`.
+    thread_mask: u32,
     /// Register dump code at the checkpoint and its data (empty when the
     /// debugger reads the registers).
     dump_code: String,
     dump_data: String,
 }
+
+/// Initial register values of one extra thread (r0-r27).
+struct ThreadInit {
+    words: Vec<u32>,
+}
+
+/// Words one thread writes to `thread_dump`: r0-r27, p3:0, usr, and padding.
+pub const THREAD_DUMP_WORDS: usize = 32;
 
 /// Generate initial values for `count` registers using a mix of interesting
 /// edge-case values and random values. Roughly half the registers get an
@@ -129,6 +142,9 @@ pub struct GeneratedProgram {
     pub instructions: Vec<GeneratedInstruction>,
     /// Names of all synthesizable candidate instructions.
     pub candidate_names: Vec<String>,
+    /// Words after `mem_crc` the harness reads as well (thread register
+    /// dumps and the shared counter); 0 for single-threaded programs.
+    pub extra_words: usize,
 }
 
 /// Packet lines, block lines, instruction metadata and candidate names for a
@@ -288,8 +304,57 @@ impl<'a> ProgramGenerator<'a> {
             });
         }
 
-        // Size of the `mem_crc` area.
-        let crc_bytes = 32;
+        // Extra hardware threads: their own register-only code and initial
+        // registers, from an independent RNG so single-threaded programs
+        // are unchanged.
+        let mut thread_packets = Vec::new();
+        let mut thread_init = Vec::new();
+        let mut instructions = instructions;
+        if recipe.threads > 1 {
+            if recipe.hvx {
+                anyhow::bail!("threads > 1 is not supported together with hvx");
+            }
+            let mut trng = StdRng::seed_from_u64(recipe.seed ^ 0x0074_6872_6561_6473);
+            let mut trecipe = recipe.clone();
+            trecipe.synth.allow_mem_ops = false;
+            trecipe.synth.allow_hvx_mem_ops = false;
+            trecipe.synth.allow_control_flow = false;
+            trecipe.synth.allow_hw_loops = false;
+            trecipe.synth.allow_sw_loops = false;
+            trecipe.synth.allow_calls = false;
+            trecipe.synth.allow_hvx_gather_scatter = false;
+            trecipe.synth.blocks.clear();
+            let synth = PacketSynthesizer::new(self.db, synth_config_for(&trecipe));
+            if synth.candidates().is_empty() {
+                anyhow::bail!("No candidate instructions for the extra threads");
+            }
+            for _ in 0..recipe.num_packets {
+                let p = synth.synthesize_packet(&mut trng)?;
+                thread_packets.push(p.to_asm());
+                for ci in &p.insns {
+                    instructions.push(GeneratedInstruction {
+                        name: ci.def.name.clone(),
+                        itype: ci.def.itype.clone(),
+                        asm_text: ci.asm_text.clone(),
+                    });
+                }
+            }
+            for _ in 1..recipe.threads {
+                thread_init.push(ThreadInit {
+                    words: gen_init_values(&mut trng, 28)
+                        .iter()
+                        .map(|r| u32::from_str_radix(&r.hex, 16).unwrap())
+                        .collect(),
+                });
+            }
+        }
+        let extra_words = if recipe.threads > 1 {
+            (recipe.threads - 1) * THREAD_DUMP_WORDS + 1
+        } else {
+            0
+        };
+
+        let crc_bytes = 32 + 4 * extra_words;
         let (dump_code, dump_data) = if recipe.direct_dump {
             (
                 crate::dump::checkpoint_code(recipe.hvx, crc_bytes),
@@ -315,6 +380,10 @@ impl<'a> ProgramGenerator<'a> {
             vtcm_base: format!("{:#x}", VTCM_BASE),
             packets: &packets,
             functions: &functions,
+            threads: recipe.threads,
+            thread_packets,
+            thread_init,
+            thread_mask: (1u32 << recipe.threads) - 2,
             dump_code,
             dump_data,
         };
@@ -327,6 +396,7 @@ impl<'a> ProgramGenerator<'a> {
             assembly,
             instructions,
             candidate_names,
+            extra_words,
         })
     }
 
@@ -610,5 +680,23 @@ mod tests {
         // Should initialize registers r0 through r27
         assert!(program.assembly.contains("r0 = ##0x"));
         assert!(program.assembly.contains("r27 = ##mem_region"));
+    }
+
+    #[test]
+    fn threads_emit_thread_code_and_dump_words() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let recipe = Recipe {
+            num_packets: 3,
+            threads: 3,
+            ..Recipe::default()
+        };
+        let program = gen.generate(&recipe).unwrap();
+        assert!(program.assembly.contains("thread_main:"));
+        assert!(program.assembly.contains("call thread_create"));
+        assert_eq!(program.extra_words, 2 * THREAD_DUMP_WORDS + 1);
+        let single = gen.generate(&Recipe::default()).unwrap();
+        assert!(!single.assembly.contains("thread_main"));
+        assert_eq!(single.extra_words, 0);
     }
 }

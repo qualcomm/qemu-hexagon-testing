@@ -66,6 +66,8 @@ pub struct RunSpec {
     pub hvx: bool,
     /// Checkpoints the program passes (= body iterations).
     pub checkpoints: usize,
+    /// Words after `mem_crc` to read at each checkpoint (thread dumps).
+    pub extra_words: usize,
     pub timeout: Duration,
     pub driver: crate::exec::Driver,
 }
@@ -268,6 +270,7 @@ pub fn run_pair(spec: &RunSpec, work_dir: &Path, elf: &Path) -> Result<PairResul
                     work_dir,
                     "ref",
                     spec.checkpoints,
+                    spec.extra_words,
                     spec.timeout,
                 )
             });
@@ -281,6 +284,7 @@ pub fn run_pair(spec: &RunSpec, work_dir: &Path, elf: &Path) -> Result<PairResul
                     work_dir,
                     "test",
                     spec.checkpoints,
+                    spec.extra_words,
                     spec.timeout,
                 )
             });

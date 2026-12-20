@@ -14,6 +14,7 @@
 //! [generation]
 //! num_packets = 50          # packets in the steps function
 //! num_iterations = 3        # body-loop iterations
+//! threads = 1               # hardware threads (1-4)
 //! isa_version = "v73"       # compilation target
 //!
 //! [synthesis]
@@ -142,6 +143,8 @@ pub struct GenerationConfig {
     pub num_iterations: Option<usize>,
     /// ISA version for compilation, e.g. `"v73"` (default: `"v73"`).
     pub isa_version: Option<String>,
+    /// Hardware threads, 1-4 (default: 1). See [`Recipe::threads`].
+    pub threads: Option<usize>,
 }
 
 /// `[synthesis]` section -- packet synthesizer tuning.
@@ -241,6 +244,14 @@ impl RecipeFile {
             .as_ref()
             .and_then(|g| g.num_iterations)
             .unwrap_or(defaults.num_iterations);
+        let threads = self
+            .generation
+            .as_ref()
+            .and_then(|g| g.threads)
+            .unwrap_or(defaults.threads);
+        if !(1..=4).contains(&threads) {
+            anyhow::bail!("generation.threads must be 1-4, got {}", threads);
+        }
         let isa_version = self
             .generation
             .as_ref()
@@ -376,6 +387,7 @@ impl RecipeFile {
         Ok(Recipe {
             num_packets,
             num_iterations,
+            threads,
             direct_dump: false,
             seed,
             isa_version,

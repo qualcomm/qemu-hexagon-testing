@@ -54,6 +54,13 @@ pub struct Recipe {
     pub num_packets: usize,
     /// Number of iterations for the body loop.
     pub num_iterations: usize,
+    /// Hardware threads that run (T0 plus `threads - 1` started from `main`).
+    ///
+    /// The extra threads run register-only code of their own, update a shared
+    /// counter with locked loads and stores, dump their registers to memory
+    /// and stop; `main` joins them before the first checkpoint. 1 (default)
+    /// runs the single-threaded program. Not supported with `hvx`.
+    pub threads: usize,
     /// The program prints its own registers at every checkpoint (see
     /// [`crate::dump`]) instead of relying on a debugger. Not a recipe-file
     /// setting: the harness chooses it.
@@ -248,6 +255,7 @@ impl Default for Recipe {
         Self {
             num_packets: 10,
             num_iterations: 3,
+            threads: 1,
             direct_dump: false,
             seed: 42,
             isa_version: "v73".to_string(),

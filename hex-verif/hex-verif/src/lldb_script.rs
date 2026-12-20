@@ -15,15 +15,17 @@ pub const CHECKPOINT: &str = "checkpoint";
 /// Symbol holding the memory checksums.
 pub const CRC_SYMBOL: &str = "mem_crc";
 
-/// Number of 32-bit checksum words read at each stop.
+/// Number of 32-bit checksum words read at each stop (before any thread
+/// dump words that follow `mem_crc` in memory).
 pub const CRC_WORDS: usize = 8;
 
-fn dump_commands(lines: &mut Vec<String>, checkpoints: usize) {
+fn dump_commands(lines: &mut Vec<String>, checkpoints: usize, extra_words: usize) {
     for i in 0..checkpoints {
         lines.push("register read --all".to_string());
         lines.push(format!(
             "memory read --force --size 4 --count {} --format x &{}",
-            CRC_WORDS, CRC_SYMBOL
+            CRC_WORDS + extra_words,
+            CRC_SYMBOL
         ));
         if i + 1 < checkpoints {
             lines.push("continue".to_string());
@@ -33,27 +35,27 @@ fn dump_commands(lines: &mut Vec<String>, checkpoints: usize) {
 }
 
 /// Script for hexagon-sim (direct launch): `hexagon-lldb -b -s <script> <elf>`.
-pub fn generate_sim_script(checkpoints: usize) -> String {
+pub fn generate_sim_script(checkpoints: usize, extra_words: usize) -> String {
     let mut lines = vec![
         "settings set auto-confirm true".to_string(),
         format!("breakpoint set -K false --name {}", CHECKPOINT),
         // Launch the process: runs to the first checkpoint.
         "run".to_string(),
     ];
-    dump_commands(&mut lines, checkpoints);
+    dump_commands(&mut lines, checkpoints, extra_words);
     lines.join("\n")
 }
 
 /// Script for QEMU: connect to the gdb stub on a unix socket. QEMU must
 /// already be listening and stopped at the entry point (`-S`).
-pub fn generate_qemu_script(checkpoints: usize, socket: &Path) -> String {
+pub fn generate_qemu_script(checkpoints: usize, extra_words: usize, socket: &Path) -> String {
     let mut lines = vec![
         "settings set auto-confirm true".to_string(),
         format!("process connect unix-connect://{}", socket.display()),
         format!("breakpoint set -K false --name {}", CHECKPOINT),
         "continue".to_string(),
     ];
-    dump_commands(&mut lines, checkpoints);
+    dump_commands(&mut lines, checkpoints, extra_words);
     lines.join("\n")
 }
 
@@ -133,7 +135,14 @@ pub fn parse_lldb_output(output: &str) -> Vec<RegisterState> {
 
         if let Some(words) = parse_memory_line(trimmed) {
             for w in words {
-                state.registers.push((format!("crc{}", crc_words), w));
+                // The first CRC_WORDS words are the memory checksums; what
+                // follows (extra threads' register dumps) is `thr<N>`.
+                let name = if crc_words < CRC_WORDS {
+                    format!("crc{}", crc_words)
+                } else {
+                    format!("thr{}", crc_words - CRC_WORDS)
+                };
+                state.registers.push((name, w));
                 crc_words += 1;
             }
         } else if let Some((name, value)) = parse_register_line(trimmed) {
@@ -216,7 +225,7 @@ mod tests {
 
     #[test]
     fn test_generate_sim_script() {
-        let script = generate_sim_script(3);
+        let script = generate_sim_script(3, 0);
         assert!(script.contains("breakpoint set -K false --name checkpoint"));
         assert_eq!(script.matches("register read --all").count(), 3);
         assert_eq!(script.matches("memory read").count(), 3);
@@ -228,7 +237,7 @@ mod tests {
 
     #[test]
     fn test_generate_qemu_script() {
-        let script = generate_qemu_script(2, Path::new("/tmp/x.sock"));
+        let script = generate_qemu_script(2, 0, Path::new("/tmp/x.sock"));
         assert!(script.contains("process connect unix-connect:///tmp/x.sock"));
         assert!(script.contains("breakpoint set -K false --name checkpoint"));
         // initial continue + one between the two dumps
@@ -343,5 +352,21 @@ Process 1 stopped
         assert_eq!(obs.exit_status, Some(255));
         assert_eq!(obs.fault.as_deref(), Some("0x20, Misaligned Load @ 0xc001"));
         assert!(obs.states.is_empty());
+    }
+
+    #[test]
+    fn words_past_the_checksums_are_thread_dumps() {
+        let mut out = String::from("stop reason = breakpoint 1.1\n");
+        let words: Vec<String> = (0..CRC_WORDS + 3).map(|i| format!("0x{:08x}", i)).collect();
+        out.push_str(&format!("0x00020000: {}\n", words.join(" ")));
+        let states = parse_lldb_output(&out);
+        let names: Vec<&str> = states[0]
+            .registers
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert!(names.contains(&"crc7"));
+        assert!(names.contains(&"thr0") && names.contains(&"thr2"));
+        assert!(!names.contains(&"crc8"));
     }
 }
