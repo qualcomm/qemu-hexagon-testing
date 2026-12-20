@@ -21,6 +21,9 @@ pub struct CoverageCounts {
     pub instructions: HashMap<String, u64>,
     #[serde(default)]
     pub blocks: HashMap<String, u64>,
+    /// Instructions that actually executed (from the simulator's PC trace).
+    #[serde(default)]
+    pub executed: HashMap<String, u64>,
 }
 
 impl CoverageCounts {
@@ -40,6 +43,9 @@ impl CoverageCounts {
         }
         for (k, v) in &other.blocks {
             *self.blocks.entry(k.clone()).or_insert(0) += v;
+        }
+        for (k, v) in &other.executed {
+            *self.executed.entry(k.clone()).or_insert(0) += v;
         }
     }
 
@@ -103,6 +109,8 @@ pub struct CoverageTracker {
 struct CoverageInner {
     /// Block families (`BLK_*`) generated, with counts.
     blocks: HashMap<String, usize>,
+    /// Instructions seen executing, with counts (empty if tracing is off).
+    executed: HashMap<String, usize>,
     instructions_seen: HashSet<String>,
     unique_encodings: HashSet<u64>,
     per_instruction_count: HashMap<String, usize>,
@@ -116,6 +124,7 @@ impl CoverageTracker {
         Self {
             inner: Mutex::new(CoverageInner {
                 blocks: HashMap::new(),
+                executed: HashMap::new(),
                 instructions_seen: HashSet::new(),
                 unique_encodings: HashSet::new(),
                 per_instruction_count: HashMap::new(),
@@ -153,6 +162,14 @@ impl CoverageTracker {
         }
     }
 
+    /// Record instructions that were seen executing.
+    pub fn record_executed(&self, instructions: &[GeneratedInstruction]) {
+        let mut inner = self.inner.lock().unwrap();
+        for gi in instructions {
+            *inner.executed.entry(gi.name.clone()).or_insert(0) += 1;
+        }
+    }
+
     /// Store candidate names (synthesizable instruction pool) once.
     pub fn set_candidate_names(&self, names: Vec<String>) {
         let mut inner = self.inner.lock().unwrap();
@@ -177,6 +194,11 @@ impl CoverageTracker {
                 .collect(),
             blocks: inner
                 .blocks
+                .iter()
+                .map(|(k, v)| (k.clone(), *v as u64))
+                .collect(),
+            executed: inner
+                .executed
                 .iter()
                 .map(|(k, v)| (k.clone(), *v as u64))
                 .collect(),
@@ -221,6 +243,34 @@ impl CoverageTracker {
                         .join(", "),
                     if never.len() > 25 { ", ..." } else { "" }
                 ));
+            }
+
+            // Executed coverage, when the run traced execution.
+            if !inner.executed.is_empty() || !prior.executed.is_empty() {
+                let mut ran: HashSet<&String> =
+                    inner.executed.keys().filter(|n| pool.contains(n)).collect();
+                ran.extend(prior.executed.keys().filter(|n| pool.contains(n)));
+                text.push_str(&format!(
+                    "\nCumulative executed (seen running on hexagon-sim): {} / {} synthesizable ({:.1}%)",
+                    ran.len(),
+                    pool.len(),
+                    ran.len() as f64 / pool.len().max(1) as f64 * 100.0
+                ));
+                let mut unrun: Vec<&&String> = seen.iter().filter(|n| !ran.contains(**n)).collect();
+                unrun.sort();
+                if !unrun.is_empty() {
+                    text.push_str(&format!(
+                        "\nGenerated but never executed ({}): {}{}",
+                        unrun.len(),
+                        unrun
+                            .iter()
+                            .take(25)
+                            .map(|n| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if unrun.len() > 25 { ", ..." } else { "" }
+                    ));
+                }
             }
         }
         text
@@ -274,6 +324,22 @@ impl CoverageTracker {
             "Instruction coverage (generated): {} / {} synthesizable ({:.1}%)",
             seen_in_pool, synth_space.instruction_count, insn_coverage_pct,
         ));
+
+        if !inner.executed.is_empty() {
+            let ran = match &inner.candidate_names {
+                Some(pool) => {
+                    let pool: HashSet<&String> = pool.iter().collect();
+                    inner.executed.keys().filter(|n| pool.contains(n)).count()
+                }
+                None => inner.executed.len(),
+            };
+            lines.push(format!(
+                "Instruction coverage (executed):  {} / {} synthesizable ({:.1}%)",
+                ran,
+                synth_space.instruction_count,
+                ran as f64 / synth_space.instruction_count.max(1) as f64 * 100.0
+            ));
+        }
 
         let encoding_pct = if synth_space.total > 0 {
             inner.unique_encodings.len() as f64 / synth_space.total as f64 * 100.0

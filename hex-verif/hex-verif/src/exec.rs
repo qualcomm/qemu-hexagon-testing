@@ -111,7 +111,7 @@ fn spawn_reader<R: Read + Send + 'static>(r: Option<R>) -> JoinHandle<String> {
 
 /// Run `cmd` to completion or until `timeout`. Returns stdout+stderr and
 /// whether it timed out. The whole process group is killed on timeout.
-fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<(String, bool)> {
+pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<(String, bool)> {
     let (text, timed_out, _) = run_with_status(cmd, timeout)?;
     Ok((text, timed_out))
 }

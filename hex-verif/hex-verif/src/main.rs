@@ -75,6 +75,7 @@
 //! | `--timeout` | 60 | Per-side timeout (seconds) |
 //! | `--minimize-jobs` | 4 | Minimizer candidates tested concurrently |
 //! | `--coverage-file` | (none) | Accumulate/read generation counts across runs |
+//! | `--no-executed-coverage` | off | Skip the hexagon-sim PC trace that counts executed instructions |
 //! | `--ref-qemu` | (none) | Use this QEMU as the reference instead of hexagon-sim |
 //! | `--machine` | (none) | `-machine` for the QEMU binaries |
 //! | `--qemu` | `/opt/Hexagon_SDK/.../qemu-system-hexagon` | QEMU binary |
@@ -130,6 +131,7 @@ mod lldb_script;
 mod reproducer;
 mod runner;
 mod stats;
+mod trace;
 
 use hex_prog::recipe_file::RecipeFile;
 use runner::{ToolchainPaths, VerificationConfig};
@@ -193,6 +195,11 @@ struct Cli {
     /// least so far; updated at the end of the run.
     #[arg(long)]
     coverage_file: Option<PathBuf>,
+
+    /// Do not trace programs on hexagon-sim to count executed instructions
+    /// (saves about 0.2 s per iteration).
+    #[arg(long)]
+    no_executed_coverage: bool,
 
     /// Path to QEMU binary.
     #[arg(
@@ -329,6 +336,7 @@ fn main() -> Result<()> {
         timeout: Duration::from_secs(cli.timeout),
         minimize_jobs: cli.minimize_jobs,
         coverage_file: cli.coverage_file,
+        executed_coverage: !cli.no_executed_coverage,
         driver: cli.driver,
     };
 

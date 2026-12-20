@@ -31,6 +31,11 @@ impl ToolchainPaths {
         self.toolchain_root.join("Tools/bin/hexagon-clang")
     }
 
+    /// A tool from the toolchain's `Tools/bin`.
+    pub fn tool(&self, name: &str) -> PathBuf {
+        self.toolchain_root.join("Tools/bin").join(name)
+    }
+
     pub fn hexagon_lldb(&self) -> PathBuf {
         self.toolchain_root.join("Tools/bin/hexagon-lldb")
     }

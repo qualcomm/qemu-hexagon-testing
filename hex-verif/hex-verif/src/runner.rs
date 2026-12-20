@@ -38,6 +38,8 @@ pub struct VerificationConfig {
     /// Persistent generation counts, read at start (to bias selection toward
     /// instructions generated least) and updated at the end.
     pub coverage_file: Option<PathBuf>,
+    /// Trace each program on hexagon-sim to count executed instructions.
+    pub executed_coverage: bool,
     /// How registers are read at each checkpoint.
     pub driver: crate::exec::Driver,
 }
@@ -168,6 +170,48 @@ pub fn run_verification(
     Ok(())
 }
 
+/// Trace `elf` on hexagon-sim and record the instructions on executed lines.
+/// A failure to trace only loses coverage data, so it is reported, not fatal.
+fn record_executed(
+    config: &VerificationConfig,
+    instructions: &[hex_prog::template::GeneratedInstruction],
+    assembly: &str,
+    elf: &std::path::Path,
+    iter_dir: &std::path::Path,
+    coverage: &CoverageTracker,
+) {
+    let lines = match crate::trace::executed_lines(&config.toolchain, elf, iter_dir, config.timeout)
+    {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Warning: executed-coverage trace failed: {:#}", e);
+            return;
+        }
+    };
+    let by_text: std::collections::HashMap<&str, &hex_prog::template::GeneratedInstruction> =
+        instructions
+            .iter()
+            .map(|i| (i.asm_text.as_str(), i))
+            .collect();
+    let src: Vec<&str> = assembly.lines().collect();
+    let mut executed = Vec::new();
+    for n in lines {
+        let Some(line) = src.get((n as usize).wrapping_sub(1)) else {
+            continue;
+        };
+        for text in crate::trace::packet_instruction_texts(line) {
+            if let Some(i) = by_text.get(text.as_str()) {
+                executed.push(crate::coverage::GeneratedInstruction {
+                    name: i.name.clone(),
+                    itype: i.itype.clone(),
+                    asm_text: i.asm_text.clone(),
+                });
+            }
+        }
+    }
+    coverage.record_executed(&executed);
+}
+
 /// Run a single verification iteration.
 fn run_single_iteration(
     config: &VerificationConfig,
@@ -230,6 +274,17 @@ fn run_single_iteration(
         );
         stats.record_build_failure();
         return Ok(());
+    }
+
+    if config.executed_coverage {
+        record_executed(
+            config,
+            &program.instructions,
+            asm_content,
+            &elf_path,
+            &iter_dir,
+            coverage,
+        );
     }
 
     let (pair, outcome) = evaluate(&spec, &iter_dir, &elf_path)?;
