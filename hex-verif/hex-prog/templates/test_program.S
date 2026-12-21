@@ -51,20 +51,22 @@ init:
     { p0 = cmp.gt(r1,#0) }
     { if (p0) jump .Lvtcm_init }
 {% endif -%}
-// init values (the minimizer zeroes the lines below)
+{{ state_code }}// init values (the minimizer zeroes the lines below)
 {% for entry in init_regs -%}
     { r{{ entry.num }} = ##0x{{ entry.hex }} }
 {% endfor -%}
+{% if !state_preds -%}
     { p0 = cmp.eq(r0,r0) }
     { p1 = cmp.gt(r0,r1) }
     { p2 = cmp.eq(r2,r3) }
     { p3 = cmp.gt(r4,r5) }
+{% endif -%}
     { r28 = #{{ num_iterations }} }
     { r27 = ##mem_region }
 {% if hvx_mem -%}
     { r26 = ##hvx_mem_region+4096 }
 {% endif -%}
-{% if hvx -%}
+{% if hvx && !state_vecs -%}
     { v0 = vsplat(r0) }
     { v1 = vsplat(r1) }
     { v2 = vsplat(r2) }
@@ -209,7 +211,7 @@ thread_init:
 {% endif -%}
 crc_save:
     .space 24
-
+{{ state_data }}
 // 64 KiB-aligned so bit-reversed addressing stays inside the region.
 .balign 65536
 .globl mem_region

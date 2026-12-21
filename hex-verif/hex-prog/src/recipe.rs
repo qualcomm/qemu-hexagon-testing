@@ -65,6 +65,13 @@ pub struct Recipe {
     /// [`crate::dump`]) instead of relying on a debugger. Not a recipe-file
     /// setting: the harness chooses it.
     pub direct_dump: bool,
+    /// Archived register states (see [`crate::state`]). When not empty, each
+    /// program starts from one of them, picked by `seed`, instead of from
+    /// seed-derived register values.
+    pub states: Vec<std::sync::Arc<crate::state::ArchivedState>>,
+    /// Run the packets in this mode instead of the one the chosen state
+    /// names.
+    pub state_mode: Option<crate::state::Mode>,
     /// Seed for deterministic RNG.
     pub seed: u64,
     /// ISA version string, e.g. `"v73"`.
@@ -257,6 +264,8 @@ impl Default for Recipe {
             num_iterations: 3,
             threads: 1,
             direct_dump: false,
+            states: Vec::new(),
+            state_mode: None,
             seed: 42,
             isa_version: "v73".to_string(),
             hvx: false,

@@ -155,6 +155,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dump_converts_to_a_state_archive_and_back() {
+        let b = record(true);
+        let states = parse_direct_output(&line(&b));
+        let text = hex_prog::state::ArchivedState::to_toml(
+            &states[0].registers,
+            hex_prog::state::Mode::User,
+            "test",
+        );
+        let st = hex_prog::state::ArchivedState::from_toml_str("t", &text).unwrap();
+        assert_eq!(st.mode, hex_prog::state::Mode::User);
+        assert_eq!(st.gpr(5), Some(0xdead_beef));
+        assert_eq!(st.vectors.len(), 32);
+        assert_eq!(st.preds.len(), 4);
+        // Checksum words are not registers.
+        assert!(!text.contains("crc"));
+    }
+
+    #[test]
     fn extra_words_are_thread_dumps() {
         let mut b = record(false);
         b.extend_from_slice(&7u32.to_le_bytes());

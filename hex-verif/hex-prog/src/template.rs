@@ -90,6 +90,14 @@ struct TestProgramTemplate<'a> {
     /// debugger reads the registers).
     dump_code: String,
     dump_data: String,
+    /// Restoring an archived state (see [`crate::state`]): code that runs
+    /// before the general registers are loaded, its data, and whether it
+    /// sets the predicates.
+    state_code: String,
+    state_data: String,
+    state_preds: bool,
+    /// The state restores the vector registers.
+    state_vecs: bool,
 }
 
 /// Initial register values of one extra thread (r0-r27).
@@ -277,7 +285,36 @@ impl<'a> ProgramGenerator<'a> {
         // Generate init register values. r26 (HVX base) is only overwritten
         // by `init` when HVX memory is enabled; r27/r28 always are.
         let hvx_mem = recipe.hvx && recipe.synth.allow_hvx_mem_ops;
-        let init_regs = gen_init_values(&mut rng, if hvx_mem { 26 } else { 27 });
+        let mut init_regs = gen_init_values(&mut rng, if hvx_mem { 26 } else { 27 });
+
+        // Archived state: one of the recipe's, picked by the seed from an RNG
+        // of its own so that programs without states are unchanged.
+        let state = if recipe.states.is_empty() {
+            None
+        } else {
+            let mut srng = StdRng::seed_from_u64(recipe.seed ^ 0x0073_7461_7465_7321);
+            Some(&recipe.states[srng.gen_range(0..recipe.states.len())])
+        };
+        let mode = state.map(|s| recipe.state_mode.unwrap_or(s.mode));
+        if mode.is_some_and(|m| m != crate::state::Mode::Supervisor) && recipe.threads > 1 {
+            anyhow::bail!("threads > 1 needs a supervisor-mode state");
+        }
+        let state_vecs = state.is_some_and(|s| s.restores_vectors(recipe.hvx));
+        let (state_code, state_data, state_preds) = match (state, mode) {
+            (Some(s), Some(m)) => {
+                for r in &mut init_regs {
+                    if let Some(v) = s.gpr(r.num) {
+                        r.hex = format!("{:08x}", v);
+                    }
+                }
+                (
+                    s.restore_code(recipe.hvx, m),
+                    s.data(recipe.hvx),
+                    s.has_predicates(),
+                )
+            }
+            _ => (String::new(), String::new(), false),
+        };
 
         // Synthesize packets and collect metadata
         let (packets, functions, instructions, candidate_names) =
@@ -386,6 +423,10 @@ impl<'a> ProgramGenerator<'a> {
             thread_mask: (1u32 << recipe.threads) - 2,
             dump_code,
             dump_data,
+            state_code,
+            state_data,
+            state_preds,
+            state_vecs,
         };
 
         let assembly = template
@@ -655,6 +696,94 @@ mod tests {
         // Verify instruction metadata was collected
         assert!(!program.instructions.is_empty());
         assert!(!program.candidate_names.is_empty());
+    }
+
+    fn state(name: &str, mode: &str, r0: u32) -> std::sync::Arc<crate::state::ArchivedState> {
+        let text =
+            format!("mode = \"{mode}\"\n[registers]\nr0 = \"0x{r0:08x}\"\np3_0 = \"0x000000a5\"\n");
+        std::sync::Arc::new(crate::state::ArchivedState::from_toml_str(name, &text).unwrap())
+    }
+
+    #[test]
+    fn a_state_replaces_the_initial_registers_and_sets_the_mode() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let base = Recipe {
+            num_packets: 5,
+            seed: 7,
+            ..Recipe::default()
+        };
+        let plain = gen.generate(&base).unwrap().assembly;
+        assert!(!plain.contains("Restored state"));
+        assert!(plain.contains("{ p0 = cmp.eq(r0,r0) }"));
+
+        let with = Recipe {
+            states: vec![state("s", "user", 0xcafe_f00d)],
+            ..base.clone()
+        };
+        let asm = gen.generate(&with).unwrap().assembly;
+        assert!(asm.contains("// Restored state: s (mode user)"));
+        assert!(asm.contains("{ r0 = ##0xcafef00d }"));
+        assert!(asm.contains("{ p3:0 = r0 }"));
+        assert!(asm.contains("setbit(r0,#16)"));
+        // The predicates come from the state, not from r0-r5.
+        assert!(!asm.contains("{ p0 = cmp.eq(r0,r0) }"));
+        // Registers the state does not give keep their seed-derived values.
+        let r1 = |a: &str| {
+            a.lines()
+                .find(|l| l.contains("{ r1 = ##0x"))
+                .map(String::from)
+        };
+        assert_eq!(r1(&plain), r1(&asm));
+        // The packets themselves are the same: the state has its own RNG.
+        let steps =
+            |a: &str| a[a.find("steps:").unwrap()..a.find("test_end:").unwrap()].to_string();
+        assert_eq!(steps(&plain), steps(&asm));
+
+        // The recipe can override the mode of the archive.
+        let sup = Recipe {
+            state_mode: Some(crate::state::Mode::Supervisor),
+            ..with.clone()
+        };
+        assert!(!gen.generate(&sup).unwrap().assembly.contains("ssr"));
+    }
+
+    #[test]
+    fn the_seed_picks_among_the_states() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let states = vec![state("a", "supervisor", 1), state("b", "guest", 2)];
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..32 {
+            let r = Recipe {
+                num_packets: 2,
+                seed,
+                states: states.clone(),
+                ..Recipe::default()
+            };
+            let asm = gen.generate(&r).unwrap().assembly;
+            let again = gen.generate(&r).unwrap().assembly;
+            assert_eq!(asm, again);
+            seen.insert(
+                asm.lines()
+                    .find(|l| l.contains("Restored state"))
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn extra_threads_need_the_supervisor_mode() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let r = Recipe {
+            threads: 2,
+            states: vec![state("u", "user", 1)],
+            ..Recipe::default()
+        };
+        assert!(gen.generate(&r).is_err());
     }
 
     #[test]

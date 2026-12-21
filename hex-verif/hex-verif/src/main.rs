@@ -82,7 +82,8 @@
 //! | `--qemu` | `/opt/Hexagon_SDK/.../qemu-system-hexagon` | QEMU binary |
 //! | `--isa-version` | `v73` | ISA version for compilation |
 //! | `--results-dir` | `results_<timestamp>` | Output directory |
-//! | `--recipe` | (none) | TOML recipe file for instruction filtering |
+//! | `--recipe` | (none) | TOML recipe file for instruction filtering and generation settings; its `[state]` section starts programs from archived register states |
+//! | `--extract-state` | (none) | Archive a register state from a run's output for `[state]` (with `--state-checkpoint`, `--state-mode`, `--state-out`) |
 //!
 //! # Signal handling
 //!
@@ -143,7 +144,7 @@ use runner::{ToolchainPaths, VerificationConfig};
 struct Cli {
     /// Path to the instruction set JSON database (not needed with
     /// --system-mode).
-    #[arg(long, required_unless_present = "system_mode")]
+    #[arg(long, required_unless_present_any = ["system_mode", "extract_state"])]
     instset: Option<PathBuf>,
 
     /// Test interrupts and timers instead of instructions: generated C
@@ -155,6 +156,34 @@ struct Cli {
     /// are rejected.
     #[arg(long)]
     system_mode: bool,
+
+    /// Instead of testing, turn the register state in a run's output into a
+    /// state archive for recipes (`[state] files`). INPUT is a program's
+    /// output with the register dumps of the direct driver, e.g. an
+    /// iteration's `ref_output.txt` (see --keep-passing). The archive is
+    /// written to standard output, or to --state-out.
+    #[arg(long, value_name = "INPUT", conflicts_with = "system_mode")]
+    extract_state: Option<PathBuf>,
+
+    /// With --extract-state: which checkpoint's state to archive (0-based;
+    /// default: the first, taken after one pass of the packets).
+    #[arg(long, requires = "extract_state", default_value = "0")]
+    state_checkpoint: usize,
+
+    /// With --extract-state: the privilege mode the archive asks for
+    /// (supervisor, guest or user).
+    #[arg(long, requires = "extract_state", default_value = "supervisor")]
+    state_mode: String,
+
+    /// With --extract-state: the archive's `description` (default: where the
+    /// state came from).
+    #[arg(long, requires = "extract_state")]
+    state_description: Option<String>,
+
+    /// With --extract-state: write the archive here instead of to standard
+    /// output.
+    #[arg(long, requires = "extract_state")]
+    state_out: Option<PathBuf>,
 
     /// With --system-mode, also write random upper bits into IMASK (the
     /// register is 16 bits wide on hexagon-sim).
@@ -332,6 +361,15 @@ fn main() -> Result<()> {
                 keep_passing: cli.keep_passing,
             },
             shutdown,
+        );
+    }
+    if let Some(input) = &cli.extract_state {
+        return extract_state(
+            input,
+            cli.state_checkpoint,
+            &cli.state_mode,
+            cli.state_description.as_deref(),
+            cli.state_out.as_deref(),
         );
     }
     let instset = cli.instset.clone().expect("clap requires --instset");
@@ -512,6 +550,45 @@ pub fn format_duration(d: Duration) -> String {
         parts.push(format!("{}s", s));
     }
     parts.join(" ")
+}
+
+/// `--extract-state`: archive one checkpoint's registers from a run's output.
+fn extract_state(
+    input: &std::path::Path,
+    checkpoint: usize,
+    mode: &str,
+    description: Option<&str>,
+    out: Option<&std::path::Path>,
+) -> Result<()> {
+    let mode = hex_prog::state::Mode::parse(mode)?;
+    let text = std::fs::read_to_string(input)
+        .with_context(|| format!("Failed to read {}", input.display()))?;
+    let states = direct::parse_direct_output(&text);
+    let st = states.get(checkpoint).with_context(|| {
+        format!(
+            "{} has {} register dump(s); there is no checkpoint {}",
+            input.display(),
+            states.len(),
+            checkpoint
+        )
+    })?;
+    let archive = hex_prog::state::ArchivedState::to_toml(
+        &st.registers,
+        mode,
+        &description.map(str::to_string).unwrap_or_else(|| {
+            format!(
+                "checkpoint {} of {}",
+                checkpoint,
+                input.file_name().unwrap_or_default().to_string_lossy()
+            )
+        }),
+    );
+    match out {
+        Some(p) => std::fs::write(p, archive)
+            .with_context(|| format!("Failed to write {}", p.display()))?,
+        None => print!("{}", archive),
+    }
+    Ok(())
 }
 
 /// Make a results directory absolute. Child processes run with their working

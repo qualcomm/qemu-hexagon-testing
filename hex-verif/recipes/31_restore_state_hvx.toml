@@ -1,0 +1,47 @@
+# HVX kitchen sink (recipe 17) started from archived scalar and vector states instead of seed-derived values,
+# in guest and user mode: see states/ and hex-prog/src/state.rs.
+[generation]
+num_packets = 80
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+allow_hvx_mem_ops = true
+allow_control_flow = true
+allow_hw_loops = true
+allow_sw_loops = true
+allow_calls = true
+max_cvi_per_packet = 2
+
+[synthesis.compiler]
+hvx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "is cvi or type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64 or type is TypeS_2op"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "mem", "swi", "trap", "jump", "call", "dealloc",
+    "allocframe", "r29", "r30", "r31", "loop",
+    "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+    "_rtt", "vmpahhsat", "vmpauhuhsat", "vmpsuhuhsat", "scatter", "gather", ":raw", ".new",
+    "vhist", "vwhist", "vshuff", "vdeal", "vcombine",
+    "cmpyiw", "cmpyrw",
+]
+
+[state]
+# Relative to this file. The seed picks one per program; each archive names its own mode.
+files = ["../states/hvx_guest.toml", "../states/hvx_user.toml"]

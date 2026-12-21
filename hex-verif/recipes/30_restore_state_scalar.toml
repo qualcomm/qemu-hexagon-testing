@@ -1,0 +1,41 @@
+# Scalar kitchen sink (recipe 16) started from archived register states instead of seed-derived values,
+# in supervisor and user mode: see states/ and hex-prog/src/state.rs.
+[generation]
+num_packets = 80
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+allow_mem_ops = true
+allow_control_flow = true
+allow_hw_loops = true
+allow_sw_loops = true
+allow_calls = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "is cvi",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeLD or type is TypeST or type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64 or type is TypeS_2op or type is TypeS_3op or type is TypeM or type is TypeXTYPE"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "dckill", "l2kill", "l2cleanidx", "l2invidx", "l2gunlock", "dctag", "dcinva", "dccleana", "dccleaninva", "ictag", "icdatar", "l2tag", "l2gclean", "l2cleaninv", "l2unlock", "l2lock", "l2fetch", "dcclean", "dcinv", "dczero", "dcfetch", "icinv", "syncht", "swi", "trap", "jump", "call", "dealloc",
+    "allocframe", "r29", "r30", "r31", "loop",
+    "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]
+
+[state]
+# Relative to this file. The seed picks one per program; each archive names its own mode.
+files = ["../states/scalar_supervisor.toml", "../states/scalar_user.toml"]

@@ -33,6 +33,9 @@
 //! - [`recipe_file`] -- TOML recipe file loading. Parses recipe TOML files
 //!   with English predicate query expressions for instruction filtering.
 //!
+//! - [`state`] -- Archived register states (and privilege modes) a program
+//!   can start from, selected by a recipe's `[state]` section.
+//!
 //! - [`skip_list`] -- Default exclusion terms for instruction synthesis.
 //!   Instructions matching these terms (e.g. `mem`, `jump`, `call`, `r29`)
 //!   are skipped to avoid crashes, control flow changes, or reserved
@@ -97,4 +100,5 @@ pub mod dump;
 pub mod recipe;
 pub mod recipe_file;
 pub mod skip_list;
+pub mod state;
 pub mod template;

@@ -28,6 +28,10 @@
 //! [synthesis.compiler]
 //! hvx = true                # pass -mhvx to hexagon-clang
 //!
+//! [state]                   # optional: start from archived register states
+//! files = ["states/user.toml", "states/guest.toml"]   # relative to this file
+//! mode = "user"             # optional: run in this mode whatever the archive says
+//!
 //! [filters]
 //! # Exclude expressions -- instructions matching ANY entry are dropped.
 //! # Each string is an English predicate query expression.
@@ -104,7 +108,8 @@
 //! assert_eq!(recipe.filters.exclude.len(), 3);
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -132,6 +137,24 @@ pub struct RecipeFile {
     pub synthesis: Option<SynthesisConfig>,
     /// `[filters]` -- instruction selection queries and blocklists.
     pub filters: Option<FilterConfig>,
+    /// `[state]` -- archived register states to start from.
+    pub state: Option<StateConfig>,
+    /// Directory the recipe was loaded from; relative state paths are
+    /// resolved against it.
+    #[serde(skip)]
+    pub base_dir: Option<PathBuf>,
+}
+
+/// `[state]` section -- see [`crate::state`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateConfig {
+    /// Archive files. Each program starts from one of them, chosen by its
+    /// seed.
+    pub files: Vec<String>,
+    /// `supervisor`, `guest` or `user`: overrides the mode named in the
+    /// archive.
+    pub mode: Option<String>,
 }
 
 /// `[generation]` section -- controls program shape.
@@ -223,8 +246,9 @@ impl RecipeFile {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read recipe file: {}", path.display()))?;
-        let recipe: RecipeFile = toml::from_str(&content)
+        let mut recipe: RecipeFile = toml::from_str(&content)
             .with_context(|| format!("Failed to parse recipe TOML: {}", path.display()))?;
+        recipe.base_dir = path.parent().map(Path::to_path_buf);
         Ok(recipe)
     }
 
@@ -331,6 +355,44 @@ impl RecipeFile {
             },
         };
 
+        // Archived states
+        let (states, state_mode) = match &self.state {
+            Some(sc) => {
+                if sc.files.is_empty() {
+                    anyhow::bail!("[state] files must name at least one archive");
+                }
+                let states = sc
+                    .files
+                    .iter()
+                    .map(|f| {
+                        let path = match &self.base_dir {
+                            Some(d) => d.join(f),
+                            None => PathBuf::from(f),
+                        };
+                        crate::state::ArchivedState::load(&path).map(Arc::new)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mode = sc
+                    .mode
+                    .as_deref()
+                    .map(crate::state::Mode::parse)
+                    .transpose()
+                    .context("[state] mode")?;
+                if threads > 1
+                    && states
+                        .iter()
+                        .any(|s| mode.unwrap_or(s.mode) != crate::state::Mode::Supervisor)
+                {
+                    anyhow::bail!(
+                        "threads > 1 needs supervisor-mode states (the extra threads \
+                         are started from `main`)"
+                    );
+                }
+                (states, mode)
+            }
+            None => (Vec::new(), None),
+        };
+
         // Compiler/HVX setting
         let hvx = self
             .synthesis
@@ -389,6 +451,8 @@ impl RecipeFile {
             num_iterations,
             threads,
             direct_dump: false,
+            states,
+            state_mode,
             seed,
             isa_version,
             hvx,
@@ -402,6 +466,46 @@ impl RecipeFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_files_are_relative_to_the_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("states")).unwrap();
+        std::fs::write(
+            dir.path().join("states/u.toml"),
+            "mode = \"user\"\n[registers]\nr3 = \"0x7\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("r.toml"),
+            "[state]\nfiles = [\"states/u.toml\"]\nmode = \"guest\"\n",
+        )
+        .unwrap();
+        let recipe = RecipeFile::load(&dir.path().join("r.toml"))
+            .unwrap()
+            .into_recipe(1)
+            .unwrap();
+        assert_eq!(recipe.states.len(), 1);
+        assert_eq!(recipe.states[0].name, "u");
+        assert_eq!(recipe.states[0].gpr(3), Some(7));
+        assert_eq!(recipe.state_mode, Some(crate::state::Mode::Guest));
+    }
+
+    #[test]
+    fn bad_state_sections_are_rejected() {
+        for toml_str in [
+            "[state]\nfiles = []\n",
+            "[state]\nfiles = [\"/nonexistent/x.toml\"]\n",
+            "[state]\nfiles = [\"x\"]\nbogus = 1\n",
+        ] {
+            let rf: Result<RecipeFile, _> = toml::from_str(toml_str);
+            assert!(
+                rf.is_err() || rf.unwrap().into_recipe(0).is_err(),
+                "{}",
+                toml_str
+            );
+        }
+    }
 
     #[test]
     fn test_load_minimal_recipe() {
