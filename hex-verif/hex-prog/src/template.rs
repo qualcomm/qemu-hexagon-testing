@@ -1,0 +1,614 @@
+use anyhow::{Context, Result};
+use askama::Template;
+use hex_instset::database::InstructionDb;
+use hex_instset::filter::{AttributeFilter, Filter};
+use hex_packet::synthesizer::{Packet, PacketSynthesizer, SynthConfig};
+use rand::prelude::*;
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+use crate::blocks::BlockKind;
+use crate::control_flow::{self, CfOptions};
+use crate::recipe::Recipe;
+
+/// Values that exercise boundary conditions: sign extension edges, carry
+/// propagation, saturation limits, power-of-two boundaries, and mixed
+/// byte patterns.
+const INTERESTING_VALUES: &[u32] = &[
+    0x0000_0000, // zero
+    0x0000_0001, // one
+    0x0000_0010, // small power of 2
+    0x0000_0020, // 32
+    0x0000_0040, // 64
+    0x0000_007f, // max signed i8
+    0x0000_0080, // min unsigned > i8, i8 sign bit
+    0x0000_00ff, // max u8
+    0x0000_0100, // u8 overflow
+    0x0000_0200, // 512
+    0x0000_0400, // 1024
+    0x0000_1000, // 4096
+    0x0000_7fff, // max signed i16
+    0x0000_8000, // min unsigned > i16, i16 sign bit
+    0x0000_ffff, // max u16
+    0x0001_0000, // u16 overflow
+    0x05ff_ff05, // mixed byte pattern
+    0x7fff_ffff, // max signed i32
+    0x8000_0000, // min signed i32 / i32 sign bit
+    0xfa00_00fa, // mixed byte pattern
+    0xffff_7fff, // ~0x8000
+    0xffff_8000, // sign-extend of -32768
+    0xffff_ff7f, // ~0x80
+    0xffff_ff80, // sign-extend of -128
+    0xffff_ffff, // -1 / all ones
+];
+
+/// A register initialization entry for the template.
+struct InitReg {
+    num: usize,
+    hex: String,
+}
+
+/// A memory region whose checksum is recorded at every checkpoint.
+struct CrcRegion {
+    /// Symbol or literal address of the region start.
+    sym: String,
+    /// Length in double-words.
+    dwords: usize,
+    /// Index into `mem_crc` (two words per slot).
+    slot: usize,
+}
+
+/// Base address of VTCM on the machines under test (`V81QA_1`).
+const VTCM_BASE: u32 = 0xd900_0000;
+/// Bytes of VTCM the gather/scatter blocks use.
+const VTCM_WINDOW: usize = 1024;
+
+/// The askama template for the generated assembly program.
+///
+/// The template file lives at `hex-prog/templates/test_program.S` and looks
+/// like readable Hexagon assembly with Jinja2-style tags for the dynamic parts.
+#[derive(Template)]
+#[template(path = "test_program.S", escape = "none")]
+struct TestProgramTemplate<'a> {
+    init_regs: Vec<InitReg>,
+    num_iterations: usize,
+    hvx: bool,
+    hvx_mem: bool,
+    framed: bool,
+    crc_regions: Vec<CrcRegion>,
+    /// Number of dwords of VTCM to seed in `init` (0: none).
+    vtcm_window: usize,
+    vtcm_base: String,
+    packets: &'a [String],
+    functions: &'a [String],
+    /// Register dump code at the checkpoint and its data (empty when the
+    /// debugger reads the registers).
+    dump_code: String,
+    dump_data: String,
+}
+
+/// Generate initial values for `count` registers using a mix of interesting
+/// edge-case values and random values. Roughly half the registers get an
+/// interesting value, the other half get a random 32-bit value.
+fn gen_init_values(rng: &mut StdRng, count: usize) -> Vec<InitReg> {
+    (0..count)
+        .map(|num| {
+            let val = if rng.gen_bool(0.5) {
+                INTERESTING_VALUES[rng.gen_range(0..INTERESTING_VALUES.len())]
+            } else {
+                rng.gen::<u32>()
+            };
+            InitReg {
+                num,
+                hex: format!("{:08x}", val),
+            }
+        })
+        .collect()
+}
+
+/// Checks synthesized packets with the assembler: given one assembly line per
+/// packet, returns whether each is accepted.
+pub type PacketValidator<'a> = dyn Fn(&[String]) -> Vec<bool> + 'a;
+
+/// Metadata for a single generated instruction.
+#[derive(Debug, Clone)]
+pub struct GeneratedInstruction {
+    /// Instruction name, e.g. "A2_add".
+    pub name: String,
+    /// Instruction type, e.g. "TypeALU32_3op".
+    pub itype: String,
+    /// Fully resolved assembly text, e.g. "r0 = add(r1,r2)".
+    pub asm_text: String,
+}
+
+/// Result of program generation including assembly and instruction metadata.
+pub struct GeneratedProgram {
+    /// The complete assembly program text.
+    pub assembly: String,
+    /// Metadata for each instruction word generated in the steps function.
+    pub instructions: Vec<GeneratedInstruction>,
+    /// Names of all synthesizable candidate instructions.
+    pub candidate_names: Vec<String>,
+}
+
+/// Packet lines, block lines, instruction metadata and candidate names for a
+/// synthesized `steps` body.
+type SynthesizedBody = (
+    Vec<String>,
+    Vec<String>,
+    Vec<GeneratedInstruction>,
+    Vec<String>,
+);
+
+/// Build the packet synthesizer configuration for `recipe`.
+///
+/// Public so tools (such as the packet-validity probe) can build exactly the
+/// synthesizer a recipe uses.
+pub fn synth_config_for(recipe: &Recipe) -> SynthConfig {
+    // Build skip_terms and exclude_filters. When any memory class is
+    // enabled, remove "mem" from skip terms and instead whitelist only
+    // safe base+offset forms by excluding everything else.
+    let synth = &recipe.synth;
+    let any_mem = synth.allow_mem_ops || synth.allow_hvx_mem_ops;
+    let skip_terms: Vec<String> = if any_mem {
+        recipe
+            .filters
+            .skip_terms
+            .iter()
+            .filter(|t| t.to_lowercase() != "mem")
+            .cloned()
+            .collect()
+    } else {
+        recipe.filters.skip_terms.clone()
+    };
+    let mut exclude_filters = recipe.filters.exclude.clone();
+    let is_cvi = || Filter::ByAttribute(AttributeFilter::IsCvi(true));
+    let touches_mem = || {
+        Filter::Or(vec![
+            Filter::ByAttribute(AttributeFilter::MayLoad(true)),
+            Filter::ByAttribute(AttributeFilter::MayStore(true)),
+        ])
+    };
+    let name = |s: &str| Filter::ByNameContains(s.to_string());
+    if any_mem {
+        // Scalar memory: only when enabled, and only `_io` forms. This
+        // excludes absolute, auto-increment, register-offset, memops
+        // (read-modify-write) and locked/cache operations.
+        let scalar_mem = Filter::And(vec![Filter::Not(Box::new(is_cvi())), touches_mem()]);
+        if synth.allow_mem_ops {
+            exclude_filters.push(Filter::And(vec![
+                scalar_mem,
+                Filter::Or(vec![Filter::Not(Box::new(name("_io"))), name("memop")]),
+            ]));
+        } else {
+            exclude_filters.push(scalar_mem);
+        }
+        // HVX memory: only when enabled, and only base+immediate forms
+        // that neither produce/consume temporaries nor scatter/gather.
+        let hvx_mem = Filter::And(vec![is_cvi(), touches_mem()]);
+        if synth.allow_hvx_mem_ops {
+            exclude_filters.push(Filter::And(vec![
+                hvx_mem,
+                Filter::Or(vec![
+                    Filter::Not(Box::new(name("_ai"))),
+                    name("cur"),
+                    name("tmp"),
+                    name("scatter"),
+                    name("gather"),
+                    name("new"),
+                ]),
+            ]));
+        } else {
+            exclude_filters.push(hvx_mem);
+        }
+    }
+
+    SynthConfig {
+        max_packet_size: recipe.synth.max_packet_size,
+        allow_predicated: true,
+        allow_predicated_new: recipe.synth.allow_predicated_new,
+        allow_new_value: recipe.synth.allow_new_value,
+        max_cvi_per_packet: if recipe.hvx {
+            recipe.synth.max_cvi_per_packet
+        } else {
+            0
+        },
+        skip_terms,
+        exclude_filters,
+        include_filter: recipe.filters.include.clone(),
+        blocked_features: recipe.filters.blocked_features.clone(),
+        allow_mem_ops: recipe.synth.allow_mem_ops,
+        allow_hvx_mem_ops: recipe.synth.allow_hvx_mem_ops,
+        extra_reserved_regs: if recipe.synth.allow_sw_loops {
+            vec![control_flow::SW_LOOP_COUNTER]
+        } else {
+            Vec::new()
+        },
+        mem_region_size: 65536,
+        hit_counts: recipe.hit_counts.clone(),
+    }
+}
+
+/// Generates a complete assembly test program from a recipe.
+pub struct ProgramGenerator<'a> {
+    db: &'a InstructionDb,
+}
+
+impl<'a> ProgramGenerator<'a> {
+    pub fn new(db: &'a InstructionDb) -> Self {
+        Self { db }
+    }
+
+    /// Generate a complete assembly program with instruction metadata.
+    pub fn generate(&self, recipe: &Recipe) -> Result<GeneratedProgram> {
+        self.generate_validated(recipe, None)
+    }
+
+    /// Like [`generate`](Self::generate), but every synthesized packet is
+    /// checked with `validator` (one verdict per packet line, `true` =
+    /// accepted by the assembler). Rejected packets are re-synthesized.
+    ///
+    /// Packet legality for HVX depends on execution-unit usage of the
+    /// specific instruction, which the synthesizer's type-level rules only
+    /// approximate; the assembler is the authority.
+    pub fn generate_validated(
+        &self,
+        recipe: &Recipe,
+        validator: Option<&PacketValidator<'_>>,
+    ) -> Result<GeneratedProgram> {
+        let mut rng = StdRng::seed_from_u64(recipe.seed);
+
+        // Generate init register values. r26 (HVX base) is only overwritten
+        // by `init` when HVX memory is enabled; r27/r28 always are.
+        let hvx_mem = recipe.hvx && recipe.synth.allow_hvx_mem_ops;
+        let init_regs = gen_init_values(&mut rng, if hvx_mem { 26 } else { 27 });
+
+        // Synthesize packets and collect metadata
+        let (packets, functions, instructions, candidate_names) =
+            self.synthesize_packets(recipe, &mut rng, validator)?;
+
+        // Regions to checksum at each checkpoint.
+        let mut crc_regions = vec![CrcRegion {
+            sym: "mem_region".to_string(),
+            dwords: 65536 / 8,
+            slot: 0,
+        }];
+        if recipe.hvx {
+            crc_regions.push(CrcRegion {
+                sym: "hvx_mem_region".to_string(),
+                dwords: 65536 * 4 / 8,
+                slot: 1,
+            });
+        }
+        if recipe.hvx && recipe.synth.allow_hvx_gather_scatter {
+            crc_regions.push(CrcRegion {
+                sym: format!("{:#x}", VTCM_BASE),
+                dwords: VTCM_WINDOW / 8,
+                slot: 2,
+            });
+        }
+
+        // Size of the `mem_crc` area.
+        let crc_bytes = 32;
+        let (dump_code, dump_data) = if recipe.direct_dump {
+            (
+                crate::dump::checkpoint_code(recipe.hvx, crc_bytes),
+                crate::dump::data(recipe.hvx, crc_bytes),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+
+        // Render the assembly template
+        let template = TestProgramTemplate {
+            init_regs,
+            num_iterations: recipe.num_iterations,
+            hvx: recipe.hvx,
+            hvx_mem,
+            framed: recipe.synth.allow_calls,
+            crc_regions,
+            vtcm_window: if recipe.hvx && recipe.synth.allow_hvx_gather_scatter {
+                VTCM_WINDOW / 8
+            } else {
+                0
+            },
+            vtcm_base: format!("{:#x}", VTCM_BASE),
+            packets: &packets,
+            functions: &functions,
+            dump_code,
+            dump_data,
+        };
+
+        let assembly = template
+            .render()
+            .context("Failed to render assembly template")?;
+
+        Ok(GeneratedProgram {
+            assembly,
+            instructions,
+            candidate_names,
+        })
+    }
+
+    /// Synthesize all packets for the steps function.
+    ///
+    /// Returns (packet_asm_lines, instruction_metadata, candidate_names).
+    fn synthesize_packets(
+        &self,
+        recipe: &Recipe,
+        rng: &mut StdRng,
+        validator: Option<&PacketValidator<'_>>,
+    ) -> Result<SynthesizedBody> {
+        let config = synth_config_for(recipe);
+
+        let synth = PacketSynthesizer::new(self.db, config);
+
+        if synth.candidates().is_empty() {
+            anyhow::bail!("No candidate instructions after filtering");
+        }
+
+        let candidate_names: Vec<String> =
+            synth.candidates().iter().map(|c| c.name.clone()).collect();
+
+        // Function bodies are not validated packet by packet, so keep them
+        // to the always-legal single-HVX-instruction packets.
+        let fn_synth = {
+            let mut c = synth_config_for(recipe);
+            c.max_cvi_per_packet = c.max_cvi_per_packet.min(1);
+            PacketSynthesizer::new(self.db, c)
+        };
+
+        let mut synthesized = Vec::with_capacity(recipe.num_packets);
+        for _ in 0..recipe.num_packets {
+            synthesized.push(synth.synthesize_packet(rng)?);
+        }
+
+        // Re-synthesize packets the assembler rejects. Only needed when more
+        // than one HVX instruction may share a packet.
+        if let Some(validate) = validator {
+            if recipe.hvx && recipe.synth.max_cvi_per_packet > 1 {
+                for _round in 0..40 {
+                    let asm: Vec<String> = synthesized.iter().map(|p| p.to_asm()).collect();
+                    let ok = validate(&asm);
+                    if ok.iter().all(|&b| b) {
+                        break;
+                    }
+                    for (i, good) in ok.iter().enumerate() {
+                        if !good {
+                            synthesized[i] = synth.synthesize_packet(rng)?;
+                        }
+                    }
+                }
+                // Anything still rejected becomes a nop rather than a build failure.
+                let asm: Vec<String> = synthesized.iter().map(|p| p.to_asm()).collect();
+                let ok = validate(&asm);
+                for (i, good) in ok.iter().enumerate() {
+                    if !good {
+                        synthesized[i] = Packet { insns: Vec::new() };
+                    }
+                }
+            }
+        }
+
+        let mut packets: Vec<String> = Vec::with_capacity(recipe.num_packets);
+        let mut instructions = Vec::new();
+        for packet in &synthesized {
+            if packet.insns.is_empty() {
+                packets.push("    { nop }".to_string());
+                continue;
+            }
+            packets.push(packet.to_asm());
+            for ci in &packet.insns {
+                instructions.push(GeneratedInstruction {
+                    name: ci.def.name.clone(),
+                    itype: ci.def.itype.clone(),
+                    asm_text: ci.asm_text.clone(),
+                });
+            }
+        }
+
+        let mut block_kinds = Vec::new();
+        for b in &recipe.synth.blocks {
+            let kind =
+                BlockKind::parse(b).with_context(|| format!("unknown block family '{}'", b))?;
+            // HVX families need HVX data; ignore them in scalar recipes.
+            if matches!(kind, BlockKind::HvxMemForms) && !recipe.hvx {
+                continue;
+            }
+            block_kinds.push(kind);
+        }
+        let cf = CfOptions {
+            forward: recipe.synth.allow_control_flow,
+            hw_loops: recipe.synth.allow_hw_loops,
+            sw_loops: recipe.synth.allow_sw_loops,
+            calls: recipe.synth.allow_calls,
+            hvx_gather_scatter: recipe.hvx && recipe.synth.allow_hvx_gather_scatter,
+            blocks: block_kinds,
+            hvx: recipe.hvx,
+        };
+        let mut functions = Vec::new();
+        if cf.any() {
+            // Instructions in generated function bodies count for coverage too.
+            let fn_insns: std::cell::RefCell<Vec<GeneratedInstruction>> = Default::default();
+            let fn_err: std::cell::RefCell<Option<anyhow::Error>> = Default::default();
+            let out = control_flow::apply(packets, &cf, rng, &mut |rng| {
+                let packet = match fn_synth.synthesize_packet(rng) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        fn_err.borrow_mut().get_or_insert(e);
+                        return "    { nop }".to_string();
+                    }
+                };
+                fn_insns
+                    .borrow_mut()
+                    .extend(packet.insns.iter().map(|ci| GeneratedInstruction {
+                        name: ci.def.name.clone(),
+                        itype: ci.def.itype.clone(),
+                        asm_text: ci.asm_text.clone(),
+                    }));
+                packet.to_asm()
+            });
+            if let Some(e) = fn_err.into_inner() {
+                return Err(e);
+            }
+            packets = out.body;
+            functions = out.functions;
+            instructions.extend(fn_insns.into_inner());
+            for (tag, text) in out.blocks {
+                instructions.push(GeneratedInstruction {
+                    name: tag,
+                    itype: "Block".to_string(),
+                    asm_text: text,
+                });
+            }
+        }
+
+        Ok((packets, functions, instructions, candidate_names))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hex_dump::types::{InstructionDef, InstructionSetDump, Operand};
+
+    fn make_simple_db() -> InstructionDb {
+        let mut insns = Vec::new();
+
+        let mut add = InstructionDef::new("A2_add".to_string());
+        add.itype = "TypeALU32_3op".to_string();
+        add.asm_syntax = "$Rd32 = add($Rs32,$Rt32)".to_string();
+        add.has_new_value = true;
+        add.outs = vec![Operand {
+            name: "Rd32".to_string(),
+            reg_class: Some("IntRegs".to_string()),
+            is_immediate: false,
+            imm_type: None,
+        }];
+        add.ins = vec![
+            Operand {
+                name: "Rs32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+            Operand {
+                name: "Rt32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+        ];
+        insns.push(add);
+
+        let mut sub = InstructionDef::new("A2_sub".to_string());
+        sub.itype = "TypeALU32_3op".to_string();
+        sub.asm_syntax = "$Rd32 = sub($Rt32,$Rs32)".to_string();
+        sub.has_new_value = true;
+        sub.outs = vec![Operand {
+            name: "Rd32".to_string(),
+            reg_class: Some("IntRegs".to_string()),
+            is_immediate: false,
+            imm_type: None,
+        }];
+        sub.ins = vec![
+            Operand {
+                name: "Rt32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+            Operand {
+                name: "Rs32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+        ];
+        insns.push(sub);
+
+        let mut asr = InstructionDef::new("S2_asr_r_r".to_string());
+        asr.itype = "TypeS_3op".to_string();
+        asr.asm_syntax = "$Rd32 = asr($Rs32,$Rt32)".to_string();
+        asr.has_new_value = true;
+        asr.outs = vec![Operand {
+            name: "Rd32".to_string(),
+            reg_class: Some("IntRegs".to_string()),
+            is_immediate: false,
+            imm_type: None,
+        }];
+        asr.ins = vec![
+            Operand {
+                name: "Rs32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+            Operand {
+                name: "Rt32".to_string(),
+                reg_class: Some("IntRegs".to_string()),
+                is_immediate: false,
+                imm_type: None,
+            },
+        ];
+        insns.push(asr);
+
+        let dump = InstructionSetDump {
+            version: "1.0".to_string(),
+            total_parsed: 3,
+            provenance: None,
+            instructions: insns,
+        };
+        InstructionDb::from_dump(dump)
+    }
+
+    #[test]
+    fn test_generate_program() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let recipe = Recipe {
+            num_packets: 5,
+            num_iterations: 2,
+            seed: 42,
+            ..Recipe::default()
+        };
+        let program = gen.generate(&recipe).unwrap();
+
+        // Verify key labels are present
+        assert!(program.assembly.contains("main:"));
+        assert!(program.assembly.contains("init:"));
+        assert!(program.assembly.contains("body:"));
+        assert!(program.assembly.contains("steps:"));
+        assert!(program.assembly.contains("test_end:"));
+        assert!(program.assembly.contains("mem_region:"));
+
+        // Verify instruction metadata was collected
+        assert!(!program.instructions.is_empty());
+        assert!(!program.candidate_names.is_empty());
+    }
+
+    #[test]
+    fn test_generate_deterministic() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let recipe = Recipe {
+            num_packets: 5,
+            seed: 42,
+            ..Recipe::default()
+        };
+        let p1 = gen.generate(&recipe).unwrap();
+        let p2 = gen.generate(&recipe).unwrap();
+        assert_eq!(p1.assembly, p2.assembly);
+    }
+
+    #[test]
+    fn test_generate_has_gpr_init() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let recipe = Recipe::default();
+        let program = gen.generate(&recipe).unwrap();
+        // Should initialize registers r0 through r27
+        assert!(program.assembly.contains("r0 = ##0x"));
+        assert!(program.assembly.contains("r27 = ##mem_region"));
+    }
+}

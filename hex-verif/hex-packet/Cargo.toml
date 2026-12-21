@@ -9,3 +9,6 @@ hex-instset = { path = "../hex-instset" }
 anyhow = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+hex-prog = { path = "../hex-prog" }

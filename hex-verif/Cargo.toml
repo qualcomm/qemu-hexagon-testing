@@ -1,5 +1,5 @@
 [workspace]
-members = ["hex-dump", "hex-instset", "hex-packet"]
+members = ["hex-dump", "hex-instset", "hex-packet", "hex-prog"]
 resolver = "2"
 
 [workspace.dependencies]
