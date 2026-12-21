@@ -188,6 +188,11 @@ struct Cli {
     )]
     driver: exec::Driver,
 
+    /// With --system-mode, generate TLB operations (page mappings, accesses
+    /// through them, `tlbp`, `tlbr`) instead of interrupt operations.
+    #[arg(long)]
+    tlb: bool,
+
     /// Number of test iterations to run. With --runtime, the run stops at
     /// whichever limit is reached first; --runtime alone has no iteration limit.
     #[arg(short = 'n', long)]
@@ -323,6 +328,7 @@ fn main() -> Result<()> {
                 readback: cli.readback,
                 known_bugs: cli.known_bugs,
                 mt: cli.mt,
+                tlb: cli.tlb,
                 keep_passing: cli.keep_passing,
             },
             shutdown,

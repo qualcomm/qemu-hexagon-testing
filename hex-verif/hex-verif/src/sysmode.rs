@@ -93,9 +93,69 @@ pub enum Op {
     TimerUnmask {
         frame: usize,
     },
+    /// Map virtual page `slot` to physical area `area` (software page table;
+    /// the TLB entry is created by the miss handler on first use).
+    TlbMap {
+        slot: usize,
+        area: usize,
+        cc: u32,
+    },
+    /// Store / load a word through virtual page `slot`.
+    TlbStore {
+        slot: usize,
+        off: u32,
+        val: u32,
+    },
+    TlbLoad {
+        slot: usize,
+        off: u32,
+    },
+    /// Store / load a word at physical area `area` through its 1:1 mapping.
+    PhysStore {
+        area: usize,
+        off: u32,
+        val: u32,
+    },
+    PhysLoad {
+        area: usize,
+        off: u32,
+    },
+    /// Write TLB entry `index` directly for virtual page `slot`.
+    TlbFixed {
+        index: u32,
+        slot: usize,
+        area: usize,
+    },
+    /// `add_translation_extended` of a 1:1 mapping at `0x60000000 + 16 MiB * n`
+    /// with the given page size (4 KiB << ps), permissions, cacheability,
+    /// ASID, A bits and valid/global bits; the page is never accessed.
+    TlbExt {
+        index: u32,
+        n: u32,
+        ps: u32,
+        xwru: u32,
+        cccc: u32,
+        asid: u32,
+        aa: u32,
+        vg: u32,
+    },
+    /// `tlbp` of virtual page `slot`.
+    TlbProbe {
+        slot: usize,
+    },
+    /// `tlbp` of the page at `0x60000000 + 16 MiB * n`.
+    TlbProbeExt {
+        n: u32,
+    },
+    /// Print every valid TLB entry.
+    TlbDump,
     /// Print the interrupt state.
     Snap,
 }
+
+/// Virtual pages and physical areas the TLB operations use.
+const TLB_SLOTS: usize = 4;
+const TLB_AREAS: usize = 4;
 
 /// What the generator believes is going on; used only to decide how many
 /// interrupts to wait for.
@@ -205,7 +265,7 @@ impl Model {
                 self.tpend[*frame] = 1;
                 self.deliver()
             }
-            Op::Snap => (0, 0),
+            _ => (0, 0),
         }
     }
 
@@ -357,6 +417,60 @@ fn hits_known_bug(model: &Model, op: &Op) -> bool {
     swi > 0 && l2 == 0
 }
 
+/// Random TLB operations: remap virtual pages, access memory through them and
+/// through the physical areas, probe and dump the TLB.
+pub fn gen_tlb_ops(rng: &mut StdRng) -> Vec<Op> {
+    let n = rng.gen_range(15..40);
+    let mut ops = Vec::new();
+    // Every slot starts mapped so loads and stores through it are defined.
+    for slot in 0..TLB_SLOTS {
+        ops.push(Op::TlbMap {
+            slot,
+            area: slot,
+            cc: 7,
+        });
+    }
+    for _ in 0..n {
+        let slot = rng.gen_range(0..TLB_SLOTS);
+        let area = rng.gen_range(0..TLB_AREAS);
+        let off = rng.gen_range(0..64u32);
+        let val: u32 = rng.gen();
+        ops.push(match rng.gen_range(0..100) {
+            0..=14 => Op::TlbMap {
+                slot,
+                area,
+                cc: *[7u32, 6, 7, 4].get(rng.gen_range(0..4)).unwrap(),
+            },
+            15..=34 => Op::TlbStore { slot, off, val },
+            35..=54 => Op::TlbLoad { slot, off },
+            55..=64 => Op::PhysStore { area, off, val },
+            65..=79 => Op::PhysLoad { area, off },
+            80..=87 => Op::TlbFixed {
+                index: rng.gen_range(20..40),
+                slot,
+                area,
+            },
+            88..=89 => Op::TlbProbe { slot },
+            90..=96 => Op::TlbExt {
+                index: rng.gen_range(1..32),
+                n: rng.gen_range(0..8),
+                ps: rng.gen_range(0..5),
+                xwru: rng.gen_range(0..16),
+                cccc: rng.gen_range(0..16),
+                asid: rng.gen_range(0..128),
+                aa: rng.gen_range(0..4),
+                vg: rng.gen_range(0..4),
+            },
+            97 => Op::TlbProbeExt {
+                n: rng.gen_range(0..8),
+            },
+            _ => Op::TlbDump,
+        });
+    }
+    ops.push(Op::TlbDump);
+    ops
+}
+
 const PRELUDE: &str = r#"// Auto-generated system-mode test (interrupts and timers).
 #include <stdio.h>
 #include <stdint.h>
@@ -482,6 +596,20 @@ static void snap(void) {
 #endif
 }
 
+extern int stackBase;
+static uint32_t va_base;
+#define VA(k) (va_base + (k) * 0x100000u)
+#define AREA(j) (0x20000000u + (j) * 0x100000u)
+static inline uint64_t tlbr_(uint32_t i) { uint64_t r; __asm__ volatile("%0 = tlbr(%1)" : "=r"(r) : "r"(i)); return r; }
+static inline uint32_t tlbp_(uint32_t va) { uint32_t r; __asm__ volatile("%0 = tlbp(%1)" : "=r"(r) : "r"(va)); return r; }
+static void tlb_dump(void) {
+    for (int i = 0; i < 64; i++) {
+        uint64_t e = tlbr_(i);
+        if (e) printf("  tlb[%d]=%016llx\n", i, (unsigned long long)e);
+    }
+}
+static uint32_t area_pattern(uint32_t j, uint32_t w) { return 0x9e3779b9u * (j + 1) + w * 0x01010101u; }
+
 static void timer_status(int f, const char *what) {
     printf("  %s frame%d: ctl=%u\n", what, f, R(FR(f) + 0x2c));
 }
@@ -492,6 +620,9 @@ int main(void) {
     add_translation((void *)(CSR + 0x20000), (void *)(CSR + 0x20000), 4);
     for (int i = 3; i < 10; i++) register_interrupt(i, core_h);
     register_interrupt(2, l2_h);
+    va_base = (((uint32_t)stackBase + 0x100000u) & ~0xfffffu) + 0x100000u;
+    for (uint32_t j = 0; j < 4; j++)
+        for (uint32_t w = 0; w < 64; w++) *(volatile uint32_t *)(AREA(j) + 4 * w) = area_pattern(j, w);
 #ifdef MT
     thread_create(worker, &worker_stack[4096 - 64], 1, 0);
     SPIN(20000);
@@ -637,6 +768,64 @@ pub fn render(ops: &[Op], mt: bool) -> String {
             Op::TimerUnmask { frame } => {
                 let _ = writeln!(c, "    R(FR({}) + 0x2c) = 1;", frame);
             }
+            Op::TlbMap { slot, area, cc } => {
+                let _ = writeln!(
+                    c,
+                    "    add_translation((void *)VA({slot}), (void *)AREA({area}), {cc});"
+                );
+            }
+            Op::TlbStore { slot, off, val } => {
+                let _ = writeln!(
+                    c,
+                    "    *(volatile uint32_t *)(VA({slot}) + {}) = {};",
+                    off * 4,
+                    hex(*val)
+                );
+            }
+            Op::TlbLoad { slot, off } => {
+                let _ = writeln!(c, "    printf(\"  load slot{slot}+{}: %08x\\n\", (unsigned)*(volatile uint32_t *)(VA({slot}) + {}));", off * 4, off * 4);
+            }
+            Op::PhysStore { area, off, val } => {
+                let _ = writeln!(
+                    c,
+                    "    *(volatile uint32_t *)(AREA({area}) + {}) = {};",
+                    off * 4,
+                    hex(*val)
+                );
+            }
+            Op::PhysLoad { area, off } => {
+                let _ = writeln!(c, "    printf(\"  load area{area}+{}: %08x\\n\", (unsigned)*(volatile uint32_t *)(AREA({area}) + {}));", off * 4, off * 4);
+            }
+            Op::TlbFixed { index, slot, area } => {
+                let _ = writeln!(c, "    add_translation_fixed({index}, (void *)VA({slot}), (void *)AREA({area}), 7, 7);");
+            }
+            Op::TlbExt {
+                index,
+                n,
+                ps,
+                xwru,
+                cccc,
+                asid,
+                aa,
+                vg,
+            } => {
+                let _ = writeln!(
+                    c,
+                    "    printf(\"  ext{n}: ret=%d\\n\", add_translation_extended({index}, (void *)(0x60000000u + {n}u * 0x1000000u), 0x60000000ull + {n}ull * 0x1000000ull, {ps}, {xwru}, {cccc}, {asid}, {aa}, {vg}));"
+                );
+            }
+            Op::TlbProbeExt { n } => {
+                let _ = writeln!(c, "    printf(\"  tlbp ext{n}: %08x\\n\", (unsigned)tlbp_(0x60000000u + {n}u * 0x1000000u));");
+            }
+            Op::TlbProbe { slot } => {
+                let _ = writeln!(
+                    c,
+                    "    printf(\"  tlbp slot{slot}: %08x\\n\", (unsigned)tlbp_(VA({slot})));"
+                );
+            }
+            Op::TlbDump => {
+                let _ = writeln!(c, "    tlb_dump();");
+            }
             Op::Snap => {}
         }
         let (swi, l2) = m.apply(op);
@@ -652,6 +841,16 @@ pub fn render(ops: &[Op], mt: bool) -> String {
                 let _ = writeln!(c, "    timer_status({}, \"after timer\");", frame);
                 let _ = writeln!(c, "    snap();");
             }
+            Op::TlbMap { .. }
+            | Op::TlbStore { .. }
+            | Op::TlbLoad { .. }
+            | Op::PhysStore { .. }
+            | Op::PhysLoad { .. }
+            | Op::TlbFixed { .. }
+            | Op::TlbExt { .. }
+            | Op::TlbProbeExt { .. }
+            | Op::TlbProbe { .. }
+            | Op::TlbDump => {}
             _ => {
                 let _ = writeln!(c, "    snap();");
             }
@@ -897,6 +1096,8 @@ pub struct SysConfig {
     pub known_bugs: bool,
     /// Run a second thread that can take interrupts too.
     pub mt: bool,
+    /// Generate TLB operations instead of interrupt operations.
+    pub tlb: bool,
     /// Print IPEND and IAD in every state snapshot. Off by default: the two
     /// sides disagree about them.
     pub readback: bool,
@@ -1014,7 +1215,11 @@ pub fn run(cfg: SysConfig, shutdown: Arc<AtomicBool>) -> Result<()> {
                 }
                 let seed = cfg.base_seed.wrapping_add(i as u64);
                 let mut rng = StdRng::seed_from_u64(seed);
-                let ops = gen_ops(&mut rng, cfg.wide_imask, !cfg.known_bugs, cfg.mt);
+                let ops = if cfg.tlb {
+                    gen_tlb_ops(&mut rng)
+                } else {
+                    gen_ops(&mut rng, cfg.wide_imask, !cfg.known_bugs, cfg.mt)
+                };
                 let dir = cfg.results_dir.join(format!("iter_{}", i));
                 match evaluate(&cfg, &ops, &dir) {
                     Ok(o @ (SysOutcome::Pass | SysOutcome::Flaky)) => {
@@ -1131,6 +1336,16 @@ mod tests {
         assert!(a.contains("#define MT 1"));
         assert!(a.contains("printf(\"done"));
         assert!(a.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn tlb_programs_map_before_use() {
+        let ops = gen_tlb_ops(&mut StdRng::seed_from_u64(3));
+        assert!(matches!(ops[0], Op::TlbMap { slot: 0, .. }));
+        assert!(matches!(ops.last(), Some(Op::TlbDump)));
+        let c = render(&ops, false);
+        assert!(c.contains("add_translation((void *)VA(0)"));
+        assert!(c.contains("tlb_dump();"));
     }
 
     #[test]
