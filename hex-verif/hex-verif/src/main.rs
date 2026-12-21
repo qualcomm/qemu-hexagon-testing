@@ -72,10 +72,11 @@
 //! | `--seed` | random per run | Base seed (printed at start; pass it to reproduce) |
 //! | `-t`, `--threads` | 1 | Worker threads for parallel testing |
 //! | `--toolchain` | SDK 6.4.0.2 `HEXAGON_Tools/19.0.04` | Hexagon toolchain root |
-//! | `--timeout` | 60 | Per-side timeout (seconds) |
+//! | `--timeout` | 60 (30 with `--system-mode`) | Per-side timeout (seconds) |
 //! | `--minimize-jobs` | 4 | Minimizer candidates tested concurrently |
 //! | `--coverage-file` | (none) | Accumulate/read generation counts across runs |
 //! | `--no-executed-coverage` | off | Skip the hexagon-sim PC trace that counts executed instructions |
+//! | `--system-mode` | off | Test interrupts and timers with generated C programs (see `sysmode.rs`); also `--mt`, `--known-bugs`, `--wide-imask`, `--readback` |
 //! | `--ref-qemu` | (none) | Use this QEMU as the reference instead of hexagon-sim |
 //! | `--machine` | (none) | `-machine` for the QEMU binaries |
 //! | `--qemu` | `/opt/Hexagon_SDK/.../qemu-system-hexagon` | QEMU binary |
@@ -131,6 +132,7 @@ mod lldb_script;
 mod reproducer;
 mod runner;
 mod stats;
+mod sysmode;
 mod trace;
 
 use hex_prog::recipe_file::RecipeFile;
@@ -139,15 +141,51 @@ use runner::{ToolchainPaths, VerificationConfig};
 #[derive(Parser)]
 #[command(name = "hex-verif", about = "Hexagon ISA emulator verification tool")]
 struct Cli {
-    /// Path to the instruction set JSON database.
+    /// Path to the instruction set JSON database (not needed with
+    /// --system-mode).
+    #[arg(long, required_unless_present = "system_mode")]
+    instset: Option<PathBuf>,
+
+    /// Test interrupts and timers instead of instructions: generated C
+    /// programs drive swi/IMASK/IAD/SSR.IE and the qtimer/L2VIC, run to
+    /// completion on both sides, and their printed output is compared.
+    /// Uses -n, --seed, -t, --timeout and --qemu/--ref-qemu; the options
+    /// for generated instruction programs (--runtime, -p, --driver,
+    /// --recipe, --coverage-file, --minimize-jobs, --no-executed-coverage)
+    /// are rejected.
     #[arg(long)]
-    instset: PathBuf,
+    system_mode: bool,
+
+    /// With --system-mode, also write random upper bits into IMASK (the
+    /// register is 16 bits wide on hexagon-sim).
+    #[arg(long)]
+    wide_imask: bool,
+
+    /// With --system-mode, include IPEND and IAD readbacks in the state
+    /// snapshots (known to differ between hexagon-sim and QEMU).
+    #[arg(long)]
+    readback: bool,
+
+    /// With --system-mode, also generate operations that hit known QEMU
+    /// differences.
+    #[arg(long)]
+    known_bugs: bool,
+
+    /// With --system-mode, start a second hardware thread that spins and can
+    /// take interrupts; thread 1's IMASK is driven with setimask.
+    #[arg(long)]
+    mt: bool,
 
     /// How registers are read at each checkpoint: `direct` (the program prints
     /// them itself and both emulators run to completion; fast) or `lldb`
     /// (hexagon-lldb stops at each checkpoint; slow, independent of the
     /// guest-side printing, so it is the cross-check).
-    #[arg(long, value_enum, default_value = "direct")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "direct",
+        conflicts_with = "system_mode"
+    )]
     driver: exec::Driver,
 
     /// Number of test iterations to run. With --runtime, the run stops at
@@ -156,12 +194,17 @@ struct Cli {
     iterations: Option<usize>,
 
     /// Number of packets per test program.
-    #[arg(short = 'p', long, default_value = "10")]
+    #[arg(
+        short = 'p',
+        long,
+        default_value = "10",
+        conflicts_with = "system_mode"
+    )]
     packets: usize,
 
     /// Maximum runtime duration (e.g., "1h30m", "40m", "2h", "90s").
     /// When set, runs iterations until the time budget expires.
-    #[arg(long, value_parser = parse_duration_arg)]
+    #[arg(long, value_parser = parse_duration_arg, conflicts_with = "system_mode")]
     runtime: Option<Duration>,
 
     /// Base random seed. Defaults to a fresh seed per run (printed at
@@ -182,23 +225,23 @@ struct Cli {
     toolchain: PathBuf,
 
     /// Per-side timeout in seconds. A side that exceeds it is reported as
-    /// a hang.
-    #[arg(long, default_value = "60")]
-    timeout: u64,
+    /// a hang. Default: 60 (30 with --system-mode, whose programs are short).
+    #[arg(long)]
+    timeout: Option<u64>,
 
     /// Minimizer candidates evaluated concurrently (per failing iteration).
-    #[arg(long, default_value = "4")]
+    #[arg(long, default_value = "4", conflicts_with = "system_mode")]
     minimize_jobs: usize,
 
     /// JSON file accumulating per-instruction generation counts across
     /// runs. Read at start to bias selection toward instructions generated
     /// least so far; updated at the end of the run.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "system_mode")]
     coverage_file: Option<PathBuf>,
 
     /// Do not trace programs on hexagon-sim to count executed instructions
     /// (saves about 0.2 s per iteration).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "system_mode")]
     no_executed_coverage: bool,
 
     /// Path to QEMU binary.
@@ -230,7 +273,7 @@ struct Cli {
     results_dir: Option<PathBuf>,
 
     /// Path to a TOML recipe file for instruction filtering and synthesis settings.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "system_mode")]
     recipe: Option<PathBuf>,
 }
 
@@ -252,19 +295,53 @@ fn main() -> Result<()> {
     })
     .expect("Failed to set Ctrl-C handler");
 
+    if cli.system_mode {
+        let seed = cli.seed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(42)
+                & 0xffff_ffff
+        });
+        return sysmode::run(
+            sysmode::SysConfig {
+                toolchain: ToolchainPaths {
+                    toolchain_root: cli.toolchain,
+                    qemu_path: cli.qemu,
+                    ref_qemu_path: cli.ref_qemu,
+                    machine: cli.machine,
+                    isa_version: cli.isa_version,
+                },
+                results_dir: absolute_dir(cli.results_dir.unwrap_or_else(|| {
+                    PathBuf::from(format!("sys_results_{}", chrono_like_timestamp()))
+                }))?,
+                iterations: cli.iterations.unwrap_or(10),
+                base_seed: seed,
+                threads: cli.threads,
+                timeout: Duration::from_secs(cli.timeout.unwrap_or(30)),
+                wide_imask: cli.wide_imask,
+                readback: cli.readback,
+                known_bugs: cli.known_bugs,
+                mt: cli.mt,
+                keep_passing: cli.keep_passing,
+            },
+            shutdown,
+        );
+    }
+    let instset = cli.instset.clone().expect("clap requires --instset");
+
     // Load instruction database
-    let db =
-        hex_instset::database::InstructionDb::load_from_json(&cli.instset).with_context(|| {
-            format!(
-                "Failed to load instruction database from {}",
-                cli.instset.display()
-            )
-        })?;
+    let db = hex_instset::database::InstructionDb::load_from_json(&instset).with_context(|| {
+        format!(
+            "Failed to load instruction database from {}",
+            instset.display()
+        )
+    })?;
 
     eprintln!(
         "Loaded {} instructions from {}",
         db.len(),
-        cli.instset.display()
+        instset.display()
     );
 
     // Load recipe file if provided
@@ -333,7 +410,7 @@ fn main() -> Result<()> {
         base_seed,
         num_threads: cli.threads,
         template_recipe,
-        timeout: Duration::from_secs(cli.timeout),
+        timeout: Duration::from_secs(cli.timeout.unwrap_or(60)),
         minimize_jobs: cli.minimize_jobs,
         coverage_file: cli.coverage_file,
         executed_coverage: !cli.no_executed_coverage,

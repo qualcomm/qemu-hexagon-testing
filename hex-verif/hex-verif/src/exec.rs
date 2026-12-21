@@ -118,7 +118,7 @@ pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<(String, bool
 
 /// [`run_with_timeout`], also returning how the child ended (`None` when it
 /// was killed for running too long).
-fn run_with_status(
+pub fn run_with_status(
     mut cmd: Command,
     timeout: Duration,
 ) -> Result<(String, bool, Option<std::process::ExitStatus>)> {
@@ -224,7 +224,7 @@ fn wait_for_socket(child: &mut Child, socket: &Path) -> Result<()> {
     anyhow::bail!("QEMU did not open its gdb socket within 15s")
 }
 
-fn describe_signal(status: std::process::ExitStatus) -> Option<String> {
+pub fn describe_signal(status: std::process::ExitStatus) -> Option<String> {
     status.signal().map(|sig| {
         let name = match sig {
             libc::SIGSEGV => "SIGSEGV",
