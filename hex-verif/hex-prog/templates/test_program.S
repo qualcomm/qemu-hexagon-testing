@@ -39,6 +39,46 @@ main:
 .globl init
 .type init, @function
 init:
+{% if hlx -%}
+// Enable the HLX coprocessor (CCR.XE3).
+    { r0 = ccr }
+    { r0 = setbit(r0,#28) }
+    { ccr = r0 }
+{% endif -%}
+{% if hmx -%}
+// Enable the HMX coprocessor (SSR.XE2).
+    { r0 = ssr }
+    { r0 = setbit(r0,#26) }
+    { ssr = r0 }
+{% endif -%}
+{% if hlx || hmx -%}
+    { isync }
+{% endif -%}
+{% if hlx -%}
+// HLX memory accesses must be in VTCM: copy the seed-derived initial values
+// there, then load L0-L14 from the copy. L15 is the scratch register of
+// `hlx_dump_all`.
+    { r0 = ##hlx_src }
+    { r1 = ##{{ hlx_init_addr }} }
+    { r4 = #{{ 15 * 2048 / 8 }} }
+.Lhlx_copy:
+    { r3:2 = memd(r0++#8) ; r4 = add(r4,#-1) }
+    { memd(r1++#8) = r3:2 ; p0 = cmp.gt(r4,#0) }
+    { if (p0) jump .Lhlx_copy }
+// The checksummed dump area starts out as zeros: VTCM contents at reset are
+// implementation-defined.
+    { r1 = ##{{ hlx_dump_addr }} }
+    { r3:2 = combine(#0,#0) ; r4 = #{{ 23 * 2048 / 8 }} }
+.Lhlx_zero:
+    { memd(r1++#8) = r3:2 ; r4 = add(r4,#-1) }
+    { p0 = cmp.gt(r4,#0) }
+    { if (p0) jump .Lhlx_zero }
+    { r0 = ##{{ hlx_init_addr }} }
+{% for k in 0..15 -%}
+    { L{{ k }}.tmp = mem(r0) ; L{{ k }} = or(L{{ k }},L{{ k }}) }
+    { r0 = add(r0,#2048) }
+{% endfor -%}
+{% endif -%}
 {% if vtcm_window > 0 -%}
 // VTCM contents at reset are implementation-defined (hexagon-sim and QEMU
 // differ), and the checkpoint checksums the window: write it explicitly.
@@ -80,6 +120,9 @@ body:
     { allocframe(#0) }
 .Lbody_loop:
     { call steps }
+{% if hlx -%}
+    { call hlx_dump_all }
+{% endif -%}
     { call crc_all }
 // The harness stops here once per iteration: `steps` has run and the
 // memory checksums in `mem_crc` are up to date.
@@ -158,6 +201,42 @@ thread_main:
     { jump thread_stop }
 {% endif -%}
 
+{% if hlx -%}
+// Copy L0-L14 to the VTCM dump area and checksum the 2 KiB blocks of that
+// area (the registers, then the scratch vectors of the `hlx_mem` blocks) into
+// `hlx_crc`, one word each. Preserves every register but r31 and L15.
+.globl hlx_dump_all
+.type hlx_dump_all, @function
+hlx_dump_all:
+    { memd(##hlx_save) = r1:0 }
+    { memd(##hlx_save+8) = r3:2 }
+    { memd(##hlx_save+16) = r5:4 }
+    { memd(##hlx_save+24) = r7:6 }
+    { r0 = ##{{ hlx_dump_addr }} }
+{% for k in 0..15 -%}
+    { L15 = or(L{{ k }},L{{ k }}) ; mem(r0) = L15.new }
+    { r0 = add(r0,#2048) }
+{% endfor -%}
+    { r0 = ##{{ hlx_dump_addr }} }
+    { r6 = ##hlx_crc }
+    { r7 = #{{ hlx_crc_words }} }
+.Lhlx_crc_blk:
+    { r1 = #256 ; r2 = #0 ; r3 = #0 }
+.Lhlx_crc_dw:
+    { r5:4 = memd(r0++#8) ; r1 = add(r1,#-1) }
+    { r2 = add(r2,r4) ; r3 = add(r3,r5) }
+    { r2 = rol(r2,#5) ; r3 = rol(r3,#7) }
+    { if (r1 != #0) jump:t .Lhlx_crc_dw }
+    { r2 = add(r2,r3) ; r7 = add(r7,#-1) }
+    { memw(r6++#4) = r2 }
+    { if (r7 != #0) jump:t .Lhlx_crc_blk }
+    { r1:0 = memd(##hlx_save) }
+    { r3:2 = memd(##hlx_save+8) }
+    { r5:4 = memd(##hlx_save+16) }
+    { r7:6 = memd(##hlx_save+24) }
+    { jumpr r31 }
+
+{% endif -%}
 // Checksum the data regions into `mem_crc` (two words per region),
 // preserving every register but r31.
 .globl crc_all
@@ -188,6 +267,13 @@ crc_all:
 .globl mem_crc
 mem_crc:
     .space 32
+{% if hlx -%}
+// One checksum word per 2 KiB block of the HLX dump area, read together with
+// `mem_crc` by the harness (contiguous).
+.globl hlx_crc
+hlx_crc:
+    .space {{ hlx_crc_words * 4 }}
+{% endif -%}
 {% if threads > 1 -%}
 // Read together with `mem_crc` by the harness (contiguous).
 .globl thread_dump
@@ -209,8 +295,22 @@ thread_init:
     .space 16
 {% endfor -%}
 {% endif -%}
+.balign 8
 crc_save:
     .space 24
+{% if hlx -%}
+.balign 8
+hlx_save:
+    .space 32
+.balign 8
+.globl hlx_src
+hlx_src:
+    .set lcg3, {{ hlx_seed }}
+    .rept {{ 15 * 2048 / 4 }}
+    .word lcg3
+    .set lcg3, (lcg3 * 1664525 + 1013904223) & 0xffffffff
+    .endr
+{% endif -%}
 {{ state_data }}
 // 64 KiB-aligned so bit-reversed addressing stays inside the region.
 .balign 65536

@@ -66,7 +66,7 @@
 //! | `has <RC> output` | An output operand uses register class `<RC>` |
 //!
 //! Valid register class names for `<RC>`: `IntRegs`, `DoubleRegs`,
-//! `PredRegs`, `HvxVR`, `HvxWR`, `HvxQR`, `ModRegs`, `CtrRegs`,
+//! `PredRegs`, `HvxVR`, `HvxWR`, `HvxQR`, `HlxLR`, `HlxLLR`, `ModRegs`, `CtrRegs`,
 //! `CtrRegs64`, `GuestRegs`, `GuestRegs64`.
 //!
 //! ## Other predicates
@@ -438,6 +438,8 @@ impl<'a> Parser<'a> {
             "HvxVR",
             "HvxWR",
             "HvxQR",
+            "HlxLR",
+            "HlxLLR",
             "ModRegs",
             "CtrRegs",
             "CtrRegs64",

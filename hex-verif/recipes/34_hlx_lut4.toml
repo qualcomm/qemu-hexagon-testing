@@ -1,0 +1,21 @@
+# HLX lut4 (ISA v85), one instruction per packet: lut4 packed with another HLX instruction loses
+# the upper half of its result on hexagon-sim. Needs
+# `--isa-version v85` and `--instset instsets/hexagon_v85.json`; see 33_hlx_alu.toml.
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 1
+
+[synthesis.compiler]
+hlx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "has side_effects",
+    "is predicated_new",
+]
+include = "name contains lut4 and (has HlxLR operand or has HlxLLR operand)"
+skip_terms = ["swi", "trap", "jump", "call", "r29", "r30", "r31", "loop", ":deprecated"]

@@ -27,6 +27,8 @@
 //!
 //! [synthesis.compiler]
 //! hvx = true                # pass -mhvx to hexagon-clang
+//! hlx = true                # pass -mhlx, enable HLX (needs isa_version v85)
+//! hmx = true                # pass -mhmx, enable HMX
 //!
 //! [state]                   # optional: start from archived register states
 //! files = ["states/user.toml", "states/guest.toml"]   # relative to this file
@@ -212,6 +214,12 @@ pub struct CompilerConfig {
     /// Pass `-mhvx` to hexagon-clang and enable HVX init/data
     /// sections (default: `false`).
     pub hvx: Option<bool>,
+    /// Pass `-mhlx` and enable the HLX coprocessor in `init` (ISA v85;
+    /// default: `false`).
+    pub hlx: Option<bool>,
+    /// Pass `-mhmx` and enable the HMX coprocessor in `init` (default:
+    /// `false`).
+    pub hmx: Option<bool>,
 }
 
 /// `[filters]` section -- instruction selection.
@@ -401,6 +409,13 @@ impl RecipeFile {
             .and_then(|c| c.hvx)
             .unwrap_or(defaults.hvx);
 
+        let compiler = self.synthesis.as_ref().and_then(|s| s.compiler.as_ref());
+        let hlx = compiler.and_then(|c| c.hlx).unwrap_or(defaults.hlx);
+        let hmx = compiler.and_then(|c| c.hmx).unwrap_or(defaults.hmx);
+        if hlx && threads > 1 {
+            anyhow::bail!("hlx is not supported together with threads > 1");
+        }
+
         // Filter settings
         let filters = if let Some(fc) = self.filters {
             // Parse exclude expressions
@@ -456,6 +471,8 @@ impl RecipeFile {
             seed,
             isa_version,
             hvx,
+            hlx,
+            hmx,
             filters,
             synth,
             hit_counts: Default::default(),

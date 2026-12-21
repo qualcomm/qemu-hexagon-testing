@@ -83,6 +83,14 @@ pub struct Recipe {
     /// - Emit an `hvx_mem_region` data section
     /// - Pass `-mhvx` to hexagon-clang during compilation
     pub hvx: bool,
+    /// Whether the program uses HLX (`-mhlx`, ISA v85): `init` enables the
+    /// coprocessor (CCR.XE3), loads L0-L14 with seed-derived data, and every
+    /// checkpoint checksums them. L15 is the program's scratch register.
+    pub hlx: bool,
+    /// Whether the program uses HMX (`-mhmx`): `init` enables the
+    /// coprocessor (SSR.XE2) and the `hmx` block family has a VTCM window to
+    /// work in.
+    pub hmx: bool,
     /// Parsed query filters for instruction selection.
     ///
     /// See [`RecipeFilters`] for details on each filtering stage.
@@ -269,6 +277,8 @@ impl Default for Recipe {
             seed: 42,
             isa_version: "v73".to_string(),
             hvx: false,
+            hlx: false,
+            hmx: false,
             filters: RecipeFilters::default(),
             synth: SynthSettings::default(),
             hit_counts: std::collections::HashMap::new(),

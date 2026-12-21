@@ -700,7 +700,7 @@ pub(crate) fn expand_reg_aliases(name: &str) -> Vec<String> {
         // e.g. "r5" is part of "r5:4" (if odd index) or "r1:0" pattern
         let prefix = &name[..1];
         if let Ok(idx) = name[1..].parse::<usize>() {
-            if prefix == "r" || prefix == "v" {
+            if prefix == "r" || prefix == "v" || prefix == "L" {
                 let pair_lo = idx & !1; // even number
                 let pair_hi = pair_lo + 1;
                 let double_name = format!("{}{}:{}", prefix, pair_hi, pair_lo);

@@ -9,6 +9,10 @@ pub enum RegisterClass {
     HvxVR,
     HvxWR,
     HvxQR,
+    /// HLX long-vector registers L0-L15 (2048 bytes each).
+    HlxLR,
+    /// HLX register pairs L1:0 ... L15:14.
+    HlxLLR,
     ModRegs,
     GuestRegs,
     GuestRegs64,
@@ -26,6 +30,8 @@ impl RegisterClass {
             "HvxVR" => Some(Self::HvxVR),
             "HvxWR" => Some(Self::HvxWR),
             "HvxQR" => Some(Self::HvxQR),
+            "HlxLR" => Some(Self::HlxLR),
+            "HlxLLR" => Some(Self::HlxLLR),
             "ModRegs" => Some(Self::ModRegs),
             "GuestRegs" => Some(Self::GuestRegs),
             "GuestRegs64" => Some(Self::GuestRegs64),
@@ -44,6 +50,8 @@ impl RegisterClass {
             Self::HvxVR => 32,
             Self::HvxWR => 16,
             Self::HvxQR => 4,
+            Self::HlxLR => 16,
+            Self::HlxLLR => 8,
             Self::ModRegs => 2,
             Self::GuestRegs => 32,
             Self::GuestRegs64 => 16,
@@ -61,6 +69,7 @@ impl RegisterClass {
             Self::HvxVR => "v",
             Self::HvxWR => "v",
             Self::HvxQR => "q",
+            Self::HlxLR | Self::HlxLLR => "L",
             Self::ModRegs => "m",
             Self::GuestRegs => "g",
             Self::GuestRegs64 => "g",
@@ -78,6 +87,8 @@ impl RegisterClass {
             Self::HvxVR => format!("v{}", idx),
             Self::HvxWR => format!("v{}:{}", idx * 2 + 1, idx * 2),
             Self::HvxQR => format!("q{}", idx),
+            Self::HlxLR => format!("L{}", idx),
+            Self::HlxLLR => format!("L{}:{}", idx * 2 + 1, idx * 2),
             Self::ModRegs => format!("m{}", idx),
             Self::GuestRegs => format!("g{}", idx),
             Self::GuestRegs64 => format!("g{}:{}", idx * 2 + 1, idx * 2),
@@ -96,6 +107,9 @@ impl RegisterClass {
             Self::HvxVR => (0..32).collect(),
             Self::HvxWR => (0..16).collect(),
             Self::HvxQR => (0..4).collect(),
+            // L15 is the program's scratch register for dumping the others.
+            Self::HlxLR => (0..15).collect(),
+            Self::HlxLLR => (0..7).collect(),
             Self::ModRegs => (0..2).collect(),
             _ => Vec::new(), // Don't use guest/ctr regs in tests
         }
@@ -115,6 +129,17 @@ mod tests {
         assert_eq!(RegisterClass::PredRegs.register_name(0), "p0");
         assert_eq!(RegisterClass::HvxVR.register_name(5), "v5");
         assert_eq!(RegisterClass::HvxWR.register_name(0), "v1:0");
+    }
+
+    #[test]
+    fn hlx_register_names_and_scratch() {
+        assert_eq!(RegisterClass::HlxLR.register_name(3), "L3");
+        assert_eq!(RegisterClass::HlxLLR.register_name(1), "L3:2");
+        assert_eq!(RegisterClass::parse("HlxLR"), Some(RegisterClass::HlxLR));
+        // L15 is the scratch register of the checkpoint dump; L14:13 would be
+        // an odd pair, so the last pair used is L13:12.
+        assert!(!RegisterClass::HlxLR.safe_indices().contains(&15));
+        assert!(!RegisterClass::HlxLLR.safe_indices().contains(&7));
     }
 
     #[test]

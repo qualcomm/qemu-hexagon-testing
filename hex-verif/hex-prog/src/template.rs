@@ -62,6 +62,27 @@ struct CrcRegion {
 const VTCM_BASE: u32 = 0xd900_0000;
 /// Bytes of VTCM the gather/scatter blocks use.
 const VTCM_WINDOW: usize = 1024;
+/// HLX loads and stores only reach VTCM (hexagon-sim raises exception 0x26
+/// anywhere else). Initial values of L0-L14 (2 KiB each) ...
+const VTCM_HLX_INIT: u32 = VTCM_BASE + 0x1_0000;
+/// ... and the copy `hlx_dump_all` makes of them at every checkpoint,
+/// followed by the scratch area of the `hlx_mem` blocks.
+const VTCM_HLX_DUMP: u32 = VTCM_BASE + 0x1_8000;
+/// Checksum words `hlx_dump_all` writes after `mem_crc`: one for each 2 KiB
+/// block of the dump area (15 registers and eight scratch vectors). The
+/// harness reports them as `thr0`..`thr22`.
+pub const HLX_CRC_WORDS: usize = 23;
+
+/// Words after `mem_crc` the harness reads for `recipe`.
+pub fn extra_words_for(recipe: &Recipe) -> usize {
+    if recipe.threads > 1 {
+        (recipe.threads - 1) * THREAD_DUMP_WORDS + 1
+    } else if recipe.hlx {
+        HLX_CRC_WORDS
+    } else {
+        0
+    }
+}
 
 /// The askama template for the generated assembly program.
 ///
@@ -73,6 +94,13 @@ struct TestProgramTemplate<'a> {
     init_regs: Vec<InitReg>,
     num_iterations: usize,
     hvx: bool,
+    hlx: bool,
+    hmx: bool,
+    /// Seed of the LCG that fills the initial L registers.
+    hlx_seed: u32,
+    hlx_crc_words: usize,
+    hlx_init_addr: String,
+    hlx_dump_addr: String,
     hvx_mem: bool,
     framed: bool,
     crc_regions: Vec<CrcRegion>,
@@ -385,11 +413,7 @@ impl<'a> ProgramGenerator<'a> {
                 });
             }
         }
-        let extra_words = if recipe.threads > 1 {
-            (recipe.threads - 1) * THREAD_DUMP_WORDS + 1
-        } else {
-            0
-        };
+        let extra_words = extra_words_for(recipe);
 
         let crc_bytes = 32 + 4 * extra_words;
         let (dump_code, dump_data) = if recipe.direct_dump {
@@ -406,6 +430,12 @@ impl<'a> ProgramGenerator<'a> {
             init_regs,
             num_iterations: recipe.num_iterations,
             hvx: recipe.hvx,
+            hlx: recipe.hlx,
+            hmx: recipe.hmx,
+            hlx_crc_words: HLX_CRC_WORDS,
+            hlx_init_addr: format!("{:#x}", VTCM_HLX_INIT),
+            hlx_dump_addr: format!("{:#x}", VTCM_HLX_DUMP),
+            hlx_seed: StdRng::seed_from_u64(recipe.seed ^ 0x0068_6c78_696e_6974).gen(),
             hvx_mem,
             framed: recipe.synth.allow_calls,
             crc_regions,
@@ -475,9 +505,10 @@ impl<'a> ProgramGenerator<'a> {
         }
 
         // Re-synthesize packets the assembler rejects. Only needed when more
-        // than one HVX instruction may share a packet.
+        // than one HVX instruction may share a packet, or for HLX, whose
+        // instructions mostly need the same slot.
         if let Some(validate) = validator {
-            if recipe.hvx && recipe.synth.max_cvi_per_packet > 1 {
+            if recipe.hlx || (recipe.hvx && recipe.synth.max_cvi_per_packet > 1) {
                 for _round in 0..40 {
                     let asm: Vec<String> = synthesized.iter().map(|p| p.to_asm()).collect();
                     let ok = validate(&asm);
@@ -809,6 +840,26 @@ mod tests {
         // Should initialize registers r0 through r27
         assert!(program.assembly.contains("r0 = ##0x"));
         assert!(program.assembly.contains("r27 = ##mem_region"));
+    }
+
+    #[test]
+    fn hlx_programs_enable_the_unit_and_dump_l_registers() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let plain = gen.generate(&Recipe::default()).unwrap();
+        assert!(!plain.assembly.contains("hlx_dump_all"));
+        assert_eq!(plain.extra_words, 0);
+        let recipe = Recipe {
+            num_packets: 3,
+            hlx: true,
+            ..Recipe::default()
+        };
+        let program = gen.generate(&recipe).unwrap();
+        assert!(program.assembly.contains("setbit(r0,#28)"));
+        assert!(program.assembly.contains("{ call hlx_dump_all }"));
+        // HLX memory accesses must be in VTCM.
+        assert!(program.assembly.contains("r1 = ##0xd9010000"));
+        assert_eq!(program.extra_words, HLX_CRC_WORDS);
     }
 
     #[test]

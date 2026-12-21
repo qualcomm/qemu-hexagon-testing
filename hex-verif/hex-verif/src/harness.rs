@@ -64,6 +64,10 @@ pub struct RunSpec {
     pub toolchain: ToolchainPaths,
     /// Program uses HVX (`-mhvx`).
     pub hvx: bool,
+    /// Program uses HLX (`-mhlx`).
+    pub hlx: bool,
+    /// Program uses HMX (`-mhmx`).
+    pub hmx: bool,
     /// Checkpoints the program passes (= body iterations).
     pub checkpoints: usize,
     /// Words after `mem_crc` to read at each checkpoint (thread dumps).
@@ -85,6 +89,12 @@ pub fn build(spec: &RunSpec, asm: &Path, elf: &Path) -> Result<bool> {
     ]);
     if spec.hvx {
         cmd.arg("-mhvx");
+    }
+    if spec.hlx {
+        cmd.arg("-mhlx");
+    }
+    if spec.hmx {
+        cmd.arg("-mhmx");
     }
     let output = cmd
         .arg(asm)
@@ -125,6 +135,12 @@ pub fn validate_packets(spec: &RunSpec, work_dir: &Path, packets: &[String]) -> 
     ]);
     if spec.hvx {
         cmd.arg("-mhvx");
+    }
+    if spec.hlx {
+        cmd.arg("-mhlx");
+    }
+    if spec.hmx {
+        cmd.arg("-mhmx");
     }
     let Ok(out) = cmd
         .arg(&src)

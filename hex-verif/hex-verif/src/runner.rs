@@ -236,12 +236,10 @@ fn run_single_iteration(
     let spec = RunSpec {
         toolchain: config.toolchain.clone(),
         hvx: recipe.hvx,
+        hlx: recipe.hlx,
+        hmx: recipe.hmx,
         checkpoints: recipe.num_iterations,
-        extra_words: if recipe.threads > 1 {
-            (recipe.threads - 1) * hex_prog::template::THREAD_DUMP_WORDS + 1
-        } else {
-            0
-        },
+        extra_words: hex_prog::template::extra_words_for(&recipe),
         timeout: config.timeout,
         driver: config.driver,
     };
