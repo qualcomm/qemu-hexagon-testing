@@ -200,6 +200,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hex-instset"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex-dump",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "id-arena"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
