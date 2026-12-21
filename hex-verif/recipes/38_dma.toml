@@ -1,0 +1,29 @@
+# User DMA (ISA v68 and later): descriptor chains, `dmlink`, 2D and wide 2D copies, constant fill,
+# gather, L2 fetch, and the status commands, in `dma` blocks between scalar ALU packets. Each block
+# builds its descriptors with stores, releases them, starts the engine and waits; the program
+# checksums the whole DMA area (source, descriptors, destination) at every checkpoint. The
+# descriptor types a block may use follow the DMA version of `--isa-version` (v73: types 0, 3, 4, 8;
+# v75 adds 9; v81 adds the 39-bit types 2, 5, 10). See hex-prog/src/dma.rs.
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 3
+blocks = ["dma"]
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

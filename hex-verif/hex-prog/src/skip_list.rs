@@ -112,8 +112,8 @@ pub const SKIP_REASONS: &[(&str, &str)] = &[
     ("tlbunlock", "TLB management, privileged"),
     ("k0lock", "kernel lock, privileged"),
     ("k0unlock", "kernel lock, privileged"),
-    ("release", "DMA, needs a descriptor chain"),
-    ("dmlink", "DMA, needs a descriptor chain"),
+    ("release", "DMA, needs a descriptor; the dma blocks use it"),
+    ("dmlink", "DMA, needs a descriptor chain; the dma blocks use it"),
     // Families that used to be skipped as a block. They are re-enabled in
     // dedicated recipes so a failure there does not hide everything else.
     ("cmpyiw", "re-enabled in recipe 22"),

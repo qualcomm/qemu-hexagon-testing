@@ -281,7 +281,7 @@ crc_all:
 {{ dump_data }}.balign 8
 .globl mem_crc
 mem_crc:
-    .space 32
+    .space {{ crc_words * 4 }}
 {% if hlx -%}
 // One checksum word per 2 KiB block of the HLX dump area, read together with
 // `mem_crc` by the harness (contiguous).
@@ -331,6 +331,9 @@ hlx_src:
 .globl hmx_src
 hmx_src:
 {{ hmx_data }}
+{% endif -%}
+{% if !dma_data.is_empty() -%}
+{{ dma_data }}
 {% endif -%}
 {{ state_data }}
 // 64 KiB-aligned so bit-reversed addressing stays inside the region.

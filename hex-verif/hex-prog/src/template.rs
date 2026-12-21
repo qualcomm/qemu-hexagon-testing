@@ -73,6 +73,10 @@ const VTCM_HLX_DUMP: u32 = crate::hlx::VTCM_HLX_DUMP;
 /// harness reports them as `thr0`..`thr22`.
 pub const HLX_CRC_WORDS: usize = 23;
 
+/// Checksum words of `mem_crc`: two for each of the five regions (main
+/// memory, HVX memory, gather/scatter VTCM, HMX window, DMA area).
+pub const CRC_WORDS: usize = 10;
+
 /// The seed data of the HMX window as `.word` lines (empty without HMX).
 fn hmx_data(recipe: &Recipe) -> String {
     if !recipe.hmx {
@@ -87,6 +91,39 @@ fn hmx_data(recipe: &Recipe) -> String {
             format!("    .word {}\n", w.join(","))
         })
         .collect()
+}
+
+/// The DMA engine version of the recipe's core if the recipe asks for a
+/// `dma` or `dma_ext` block family, else 0.
+fn dma_version(recipe: &Recipe) -> u32 {
+    if recipe
+        .synth
+        .blocks
+        .iter()
+        .any(|b| b == "dma" || b == "dma_ext")
+    {
+        crate::dma::version_for_isa(&recipe.isa_version)
+    } else {
+        0
+    }
+}
+
+/// The DMA data area as assembly: a source pattern, zeroed descriptor
+/// slots and gather list, and a destination holding the sentinel.
+fn dma_data(recipe: &Recipe) -> String {
+    if dma_version(recipe) == 0 {
+        return String::new();
+    }
+    let seed = StdRng::seed_from_u64(recipe.seed ^ 0x0064_6d61_6172_6561).gen::<u32>() | 1;
+    let sentinel = u32::from(crate::dma::SENTINEL) * 0x0101_0101;
+    format!(
+        ".balign 4096\n.globl {area}\n{area}:\n    .set lcg4, {seed:#x}\n    .rept {src}\n    .word lcg4\n    .set lcg4, (lcg4 * 1664525 + 1013904223) & 0xffffffff\n    .endr\n    .space 0x1000\n    .rept {dst}\n    .word {sentinel:#x}\n    .endr\n",
+        area = crate::dma::AREA,
+        seed = seed,
+        src = crate::dma::SRC_SIZE / 4,
+        dst = (crate::dma::AREA_SIZE as u32 - 0x3000) / 4,
+        sentinel = sentinel,
+    )
 }
 
 /// Words after `mem_crc` the harness reads for `recipe`.
@@ -117,10 +154,13 @@ struct TestProgramTemplate<'a> {
     /// HMX window: seed data (`.word` lines), its size and the size of the
     /// zeroed rest in double-words, and the window's address.
     hmx_data: String,
+    /// The DMA area (empty without the `dma` blocks).
+    dma_data: String,
     hmx_image_dwords: usize,
     hmx_zero_dwords: usize,
     hmx_base: String,
     hlx_crc_words: usize,
+    crc_words: usize,
     hlx_init_addr: String,
     hlx_dump_addr: String,
     hvx_mem: bool,
@@ -390,6 +430,13 @@ impl<'a> ProgramGenerator<'a> {
                 slot: 3,
             });
         }
+        if dma_version(recipe) > 0 {
+            crc_regions.push(CrcRegion {
+                sym: crate::dma::AREA.to_string(),
+                dwords: crate::dma::AREA_SIZE / 8,
+                slot: 4,
+            });
+        }
         if recipe.hvx && recipe.synth.allow_hvx_gather_scatter {
             crc_regions.push(CrcRegion {
                 sym: format!("{:#x}", VTCM_BASE),
@@ -444,7 +491,7 @@ impl<'a> ProgramGenerator<'a> {
         }
         let extra_words = extra_words_for(recipe);
 
-        let crc_bytes = 32 + 4 * extra_words;
+        let crc_bytes = 4 * CRC_WORDS + 4 * extra_words;
         let (dump_code, dump_data) = if recipe.direct_dump {
             (
                 crate::dump::checkpoint_code(recipe.hvx, crc_bytes),
@@ -462,7 +509,9 @@ impl<'a> ProgramGenerator<'a> {
             hlx: recipe.hlx,
             hmx: recipe.hmx,
             hlx_crc_words: HLX_CRC_WORDS,
+            crc_words: CRC_WORDS,
             hmx_data: hmx_data(recipe),
+            dma_data: dma_data(recipe),
             hmx_image_dwords: crate::hmx::IMAGE_BYTES / 8,
             hmx_zero_dwords: (crate::hmx::HMX_SIZE - crate::hmx::IMAGE_BYTES) / 8,
             hmx_base: format!("{:#x}", crate::hmx::VTCM_HMX_BASE),
@@ -597,6 +646,19 @@ impl<'a> ProgramGenerator<'a> {
             if matches!(kind, BlockKind::HlxMem) && !recipe.hlx {
                 continue;
             }
+            // DMA blocks depend on the core's DMA version; cores without
+            // user DMA get none.
+            let kind = match kind {
+                BlockKind::Dma(_) => match dma_version(recipe) {
+                    0 => continue,
+                    v => BlockKind::Dma(v),
+                },
+                BlockKind::DmaExt(_) => match dma_version(recipe) {
+                    v if crate::dma::has_ext(v) => BlockKind::DmaExt(v),
+                    _ => continue,
+                },
+                k => k,
+            };
             block_kinds.push(kind);
         }
         let cf = CfOptions {
@@ -900,6 +962,30 @@ mod tests {
         // HLX memory accesses must be in VTCM.
         assert!(program.assembly.contains("r1 = ##0xd9010000"));
         assert_eq!(program.extra_words, HLX_CRC_WORDS);
+    }
+
+    #[test]
+    fn dma_programs_have_the_area_and_checksum_it() {
+        let db = make_simple_db();
+        let gen = ProgramGenerator::new(&db);
+        let plain = gen.generate(&Recipe::default()).unwrap();
+        assert!(!plain.assembly.contains("dma_area"));
+        let mut recipe = Recipe {
+            num_packets: 40,
+            isa_version: "v81".to_string(),
+            ..Recipe::default()
+        };
+        recipe.synth.blocks = vec!["dma".to_string()];
+        let program = gen.generate(&recipe).unwrap();
+        assert!(program.assembly.contains("dma_area:"));
+        // The area is the fifth checksummed region.
+        assert!(program.assembly.contains("{ r0 = ##dma_area }"));
+        assert!(program.assembly.contains("##mem_crc+32"));
+        // A core without user DMA gets neither the blocks nor the area.
+        recipe.isa_version = "v67".to_string();
+        let old = gen.generate(&recipe).unwrap();
+        assert!(!old.assembly.contains("dma_area"));
+        assert!(!old.assembly.contains("dmstart"));
     }
 
     #[test]

@@ -264,7 +264,7 @@ pub struct SynthSettings {
     pub allow_hvx_gather_scatter: bool,
     /// Self-contained block families to insert between packets (see
     /// [`crate::blocks::BlockKind`]): `addr_modes`, `new_value`, `ctrl_regs`,
-    /// `atomics`, `hvx_mem_forms`, `faults`.
+    /// `atomics`, `hvx_mem_forms`, `faults`, `hmx`, `hlx_mem`, `dma`.
     pub blocks: Vec<String>,
 }
 

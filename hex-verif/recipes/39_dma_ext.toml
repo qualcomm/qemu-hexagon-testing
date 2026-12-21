@@ -1,0 +1,28 @@
+# User DMA descriptor types that QEMU builds tried so far do not support (`dma_ext` blocks): the
+# 39-bit types 2, 5 and 10 (v81+) and the cache engine commands 14 and 15 (v79+/v81+). QEMU reports a
+# DMA error (`dmwait` returns 2), sets no done bit and copies nothing; hexagon-sim runs them. Like
+# recipe 28 this recipe is meant to fail until QEMU catches up. Needs `--isa-version v81` or later
+# (v79 has only type 14); see 38_dma.toml for the rest and hex-prog/src/dma.rs for the layout.
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 3
+blocks = ["dma_ext"]
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

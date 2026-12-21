@@ -96,6 +96,7 @@
 
 pub mod blocks;
 pub mod control_flow;
+pub mod dma;
 pub mod dump;
 pub mod hlx;
 pub mod hmx;

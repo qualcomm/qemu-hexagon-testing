@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run the recipes that need a newer toolchain, instruction database and machine than run_all.sh:
-# HLX and HMX (33-35 and 37, ISA v85) and the HVX floating point recipe (36, ISA v79).
+# HLX, HMX and DMA (33-35, 37 and 38, ISA v85; 39 is known to fail on QEMU, run it with RECIPES=39_dma_ext) and the HVX floating point recipe (36, ISA v79).
 #
 # Environment:
 #   QEMU      QEMU under test        (required: a build with HLX and HMX, e.g. libqemu_)
-#   RECIPES   glob of recipe names   (default: 3[3-7]_*)
+#   RECIPES   glob of recipe names   (default: 3[3-8]_*)
 #   N, P, T   iterations, packets per program, threads (default 60, 40, 8)
 #   SEED      base seed (default: random per recipe, printed in each log)
 #   OUT       results directory      (default: results_v85)
@@ -21,7 +21,7 @@ mkdir -p "$OUT"
 seed_args=()
 [ -n "${SEED:-}" ] && seed_args=(--seed "$SEED")
 fail=0
-for r in recipes/${RECIPES:-3[3-7]_*}.toml; do
+for r in recipes/${RECIPES:-3[3-8]_*}.toml; do
   n=$(basename "$r" .toml)
   case "$n" in
     36_*) isa=v79; machine=V79NA_1 ;;

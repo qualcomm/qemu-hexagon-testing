@@ -17,7 +17,7 @@ pub const CRC_SYMBOL: &str = "mem_crc";
 
 /// Number of 32-bit checksum words read at each stop (before any thread
 /// dump words that follow `mem_crc` in memory).
-pub const CRC_WORDS: usize = 8;
+pub const CRC_WORDS: usize = hex_prog::template::CRC_WORDS;
 
 fn dump_commands(lines: &mut Vec<String>, checkpoints: usize, extra_words: usize) {
     for i in 0..checkpoints {
@@ -365,8 +365,9 @@ Process 1 stopped
             .iter()
             .map(|(n, _)| n.as_str())
             .collect();
-        assert!(names.contains(&"crc7"));
+        let last = format!("crc{}", CRC_WORDS - 1);
+        assert!(names.contains(&last.as_str()));
         assert!(names.contains(&"thr0") && names.contains(&"thr2"));
-        assert!(!names.contains(&"crc8"));
+        assert!(!names.contains(&format!("crc{}", CRC_WORDS).as_str()));
     }
 }

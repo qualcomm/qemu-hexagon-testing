@@ -48,6 +48,15 @@ pub enum BlockKind {
     /// HMX multiply/convert/store sequences over a VTCM window
     /// ([`crate::hmx`]); needs `hmx = true`.
     Hmx,
+    /// User DMA sequences over a data area ([`crate::dma`]). The number is
+    /// the DMA engine version of the core, which decides the descriptor
+    /// types ([`crate::dma::version_for_isa`]); [`BlockKind::parse`] leaves
+    /// it 0 and the program generator fills it in from the recipe's ISA.
+    Dma(u32),
+    /// The descriptor types of [`crate::dma`] that need a newer DMA engine
+    /// (the 39-bit types and the cache engine commands); the number is as
+    /// for [`BlockKind::Dma`].
+    DmaExt(u32),
 }
 
 impl BlockKind {
@@ -62,6 +71,8 @@ impl BlockKind {
             "faults" => Self::Faults,
             "hmx" => Self::Hmx,
             "hlx_mem" => Self::HlxMem,
+            "dma" => Self::Dma(0),
+            "dma_ext" => Self::DmaExt(0),
             _ => return None,
         })
     }
@@ -246,6 +257,8 @@ pub fn gen_block(kind: BlockKind, rng: &mut StdRng, hvx: bool) -> Block {
         BlockKind::Faults => fault_block(rng, hvx),
         BlockKind::Hmx => crate::hmx::gen_block(rng),
         BlockKind::HlxMem => crate::hlx::gen_block(rng),
+        BlockKind::Dma(version) => crate::dma::gen_block(rng, version),
+        BlockKind::DmaExt(version) => crate::dma::gen_ext_block(rng, version),
     }
 }
 
@@ -844,6 +857,8 @@ mod tests {
             BlockKind::Faults,
             BlockKind::Hmx,
             BlockKind::HlxMem,
+            BlockKind::Dma(12),
+            BlockKind::DmaExt(12),
         ] {
             for seed in 0..200 {
                 let a = gen_block(kind, &mut StdRng::seed_from_u64(seed), true);

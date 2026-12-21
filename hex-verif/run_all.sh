@@ -32,7 +32,7 @@ seed_args=()
 fail=0
 for r in recipes/${RECIPES:-*}.toml; do
   n=$(basename "$r" .toml)
-  [ -z "${RECIPES:-}" ] && case "$n" in 3[3-7]_*) continue ;; esac
+  [ -z "${RECIPES:-}" ] && case "$n" in 3[3-7]_*|39_*) continue ;; esac
   "${BIN:-./target/release/hex-verif}" \
     --instset "$INSTSET" --recipe "$r" \
     --toolchain "$SDK/tools/HEXAGON_Tools/19.0.04" \

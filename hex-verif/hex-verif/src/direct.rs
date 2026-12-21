@@ -116,7 +116,7 @@ mod tests {
         b[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         b[4..8].copy_from_slice(&(rec as u32).to_le_bytes());
         b[GPR_OFFSET + 4 * 5..][..4].copy_from_slice(&0xdead_beefu32.to_le_bytes());
-        for i in 0..8u32 {
+        for i in 0..CRC_WORDS as u32 {
             b.extend_from_slice(&(0x100 + i).to_le_bytes());
         }
         b
