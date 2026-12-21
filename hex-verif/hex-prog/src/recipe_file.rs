@@ -29,6 +29,7 @@
 //! hvx = true                # pass -mhvx to hexagon-clang
 //! hlx = true                # pass -mhlx, enable HLX (needs isa_version v85)
 //! hmx = true                # pass -mhmx, enable HMX
+//! hvx_fp = true             # pass -mhvx-ieee-fp -mhvx-qfloat (with hvx)
 //!
 //! [state]                   # optional: start from archived register states
 //! files = ["states/user.toml", "states/guest.toml"]   # relative to this file
@@ -220,6 +221,9 @@ pub struct CompilerConfig {
     /// Pass `-mhmx` and enable the HMX coprocessor in `init` (default:
     /// `false`).
     pub hmx: Option<bool>,
+    /// Pass `-mhvx-ieee-fp -mhvx-qfloat` so the assembler accepts the HVX
+    /// IEEE and qfloat instructions (needs `hvx`; default: `false`).
+    pub hvx_fp: Option<bool>,
 }
 
 /// `[filters]` section -- instruction selection.
@@ -412,6 +416,10 @@ impl RecipeFile {
         let compiler = self.synthesis.as_ref().and_then(|s| s.compiler.as_ref());
         let hlx = compiler.and_then(|c| c.hlx).unwrap_or(defaults.hlx);
         let hmx = compiler.and_then(|c| c.hmx).unwrap_or(defaults.hmx);
+        let hvx_fp = compiler.and_then(|c| c.hvx_fp).unwrap_or(defaults.hvx_fp);
+        if hvx_fp && !hvx {
+            anyhow::bail!("hvx_fp needs hvx = true");
+        }
         if hlx && threads > 1 {
             anyhow::bail!("hlx is not supported together with threads > 1");
         }
@@ -473,6 +481,7 @@ impl RecipeFile {
             hvx,
             hlx,
             hmx,
+            hvx_fp,
             filters,
             synth,
             hit_counts: Default::default(),
@@ -578,6 +587,23 @@ skip_terms = ["mem", "jump"]
         assert!(recipe.filters.include.is_some());
         assert_eq!(recipe.filters.blocked_features, vec!["UseAudio"]);
         assert_eq!(recipe.filters.skip_terms, vec!["mem", "jump"]);
+    }
+
+    #[test]
+    fn coprocessor_flags_are_read_and_checked() {
+        let parse = |toml_str: &str| {
+            toml::from_str::<RecipeFile>(toml_str)
+                .unwrap()
+                .into_recipe(1)
+        };
+        let r = parse("[synthesis.compiler]\nhlx = true\nhmx = true\nhvx = true\nhvx_fp = true")
+            .unwrap();
+        assert!(r.hlx && r.hmx && r.hvx && r.hvx_fp);
+        let r = parse("").unwrap();
+        assert!(!r.hlx && !r.hmx && !r.hvx_fp);
+        // hvx_fp is a flag on top of -mhvx; the HLX state is not per-thread.
+        assert!(parse("[synthesis.compiler]\nhvx_fp = true").is_err());
+        assert!(parse("[generation]\nthreads = 2\n[synthesis.compiler]\nhlx = true").is_err());
     }
 
     #[test]

@@ -91,6 +91,9 @@ pub struct Recipe {
     /// coprocessor (SSR.XE2) and the `hmx` block family has a VTCM window to
     /// work in.
     pub hmx: bool,
+    /// Whether the assembler accepts the HVX floating point forms
+    /// (`-mhvx-ieee-fp -mhvx-qfloat`); needs `hvx`.
+    pub hvx_fp: bool,
     /// Parsed query filters for instruction selection.
     ///
     /// See [`RecipeFilters`] for details on each filtering stage.
@@ -279,6 +282,7 @@ impl Default for Recipe {
             hvx: false,
             hlx: false,
             hmx: false,
+            hvx_fp: false,
             filters: RecipeFilters::default(),
             synth: SynthSettings::default(),
             hit_counts: std::collections::HashMap::new(),

@@ -454,7 +454,7 @@ impl<'a> PacketSynthesizer<'a> {
                     let aliases = expand_reg_aliases(&name);
                     let conflicts = aliases.iter().any(|a| used_dests.contains(a));
                     if !conflicts || attempts > 20 {
-                        asm = asm.replace(&format!("${}", op.name), &name);
+                        asm = replace_operand(&asm, &op.name, &name);
                         dest_regs.push(name);
                         break;
                     }
@@ -493,9 +493,28 @@ impl<'a> PacketSynthesizer<'a> {
                 if is_mem_op && rc == RegisterClass::IntRegs && !base_reg_assigned {
                     base_reg_assigned = true;
                     let name = base_name.to_string();
-                    asm = asm.replace(&format!("${}", op.name), &name);
+                    asm = replace_operand(&asm, &op.name, &name);
                     src_regs.push(name);
                     continue;
+                }
+
+                // `$Lx16in` is the input half of a tied `$Lx16 = $Lx16in`
+                // operand: it is the register the output was given.
+                let tied = op
+                    .name
+                    .strip_suffix("in")
+                    .and_then(|out| insn.outs.iter().position(|o| o.name == out));
+                if let Some(pos) = tied {
+                    let out_idx = insn.outs[..pos]
+                        .iter()
+                        .filter(|o| !o.is_immediate && o.reg_class.is_some())
+                        .count();
+                    if let Some(name) = dest_regs.get(out_idx) {
+                        let name = name.clone();
+                        asm = replace_operand(&asm, &op.name, &name);
+                        src_regs.push(name);
+                        continue;
+                    }
                 }
 
                 let safe = rc.safe_indices();
@@ -504,7 +523,7 @@ impl<'a> PacketSynthesizer<'a> {
                 }
                 let idx = safe[rng.gen_range(0..safe.len())];
                 let name = rc.register_name(idx);
-                asm = asm.replace(&format!("${}", op.name), &name);
+                asm = replace_operand(&asm, &op.name, &name);
                 src_regs.push(name);
             }
         }
@@ -644,6 +663,26 @@ impl<'a> PacketSynthesizer<'a> {
     }
 }
 
+/// Replace the operand `$name` in `asm` with `value`, leaving longer operand
+/// names that start with `name` alone (`$Lx16` inside `$Lx16in`).
+fn replace_operand(asm: &str, name: &str, value: &str) -> String {
+    let pattern = format!("${}", name);
+    let mut out = String::with_capacity(asm.len());
+    let mut rest = asm;
+    while let Some(pos) = rest.find(&pattern) {
+        let after = &rest[pos + pattern.len()..];
+        out.push_str(&rest[..pos]);
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            out.push_str(&pattern);
+        } else {
+            out.push_str(value);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Determine the memory access size in bytes from an instruction's assembly syntax.
 ///
 /// Matches the `mem*` mnemonic in the syntax string:
@@ -744,6 +783,19 @@ fn is_imm_unsigned(imm_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn operand_replacement_keeps_longer_names() {
+        assert_eq!(
+            replace_operand("$Lx16 = mux($Lx16in.h,$Lu16.h)", "Lx16", "L3"),
+            "L3 = mux($Lx16in.h,$Lu16.h)"
+        );
+        assert_eq!(
+            replace_operand("L3 = mux($Lx16in.h,$Lu16.h)", "Lx16in", "L3"),
+            "L3 = mux(L3.h,$Lu16.h)"
+        );
+        assert_eq!(replace_operand("$Rd32 = $Rd32", "Rd32", "r5"), "r5 = r5");
+    }
+
     use super::*;
     use hex_dump::types::{InstructionDef, InstructionSetDump, Operand};
 

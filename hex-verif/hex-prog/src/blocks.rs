@@ -42,6 +42,12 @@ pub enum BlockKind {
     /// Exceptions: misaligned scalar accesses and gather/scatter outside
     /// VTCM. Terminates the program.
     Faults,
+    /// HLX loads and stores over VTCM scratch slots ([`crate::hlx`]); needs
+    /// `hlx = true`.
+    HlxMem,
+    /// HMX multiply/convert/store sequences over a VTCM window
+    /// ([`crate::hmx`]); needs `hmx = true`.
+    Hmx,
 }
 
 impl BlockKind {
@@ -54,6 +60,8 @@ impl BlockKind {
             "atomics" => Self::Atomics,
             "hvx_mem_forms" => Self::HvxMemForms,
             "faults" => Self::Faults,
+            "hmx" => Self::Hmx,
+            "hlx_mem" => Self::HlxMem,
             _ => return None,
         })
     }
@@ -236,6 +244,8 @@ pub fn gen_block(kind: BlockKind, rng: &mut StdRng, hvx: bool) -> Block {
         BlockKind::Atomics => atomic_block(rng),
         BlockKind::HvxMemForms => hvx_mem_block(rng),
         BlockKind::Faults => fault_block(rng, hvx),
+        BlockKind::Hmx => crate::hmx::gen_block(rng),
+        BlockKind::HlxMem => crate::hlx::gen_block(rng),
     }
 }
 
@@ -832,6 +842,8 @@ mod tests {
             BlockKind::Atomics,
             BlockKind::HvxMemForms,
             BlockKind::Faults,
+            BlockKind::Hmx,
+            BlockKind::HlxMem,
         ] {
             for seed in 0..200 {
                 let a = gen_block(kind, &mut StdRng::seed_from_u64(seed), true);

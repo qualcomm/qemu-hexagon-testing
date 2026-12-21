@@ -79,6 +79,21 @@ init:
     { r0 = add(r0,#2048) }
 {% endfor -%}
 {% endif -%}
+{% if hmx -%}
+// The HMX window: seed data for the operands, zeros for the results.
+    { r0 = ##hmx_src }
+    { r1 = ##{{ hmx_base }} }
+    { r4 = #{{ hmx_image_dwords }} }
+.Lhmx_copy:
+    { r3:2 = memd(r0++#8) ; r4 = add(r4,#-1) }
+    { memd(r1++#8) = r3:2 ; p0 = cmp.gt(r4,#0) }
+    { if (p0) jump .Lhmx_copy }
+    { r3:2 = combine(#0,#0) ; r4 = #{{ hmx_zero_dwords }} }
+.Lhmx_zero:
+    { memd(r1++#8) = r3:2 ; r4 = add(r4,#-1) }
+    { p0 = cmp.gt(r4,#0) }
+    { if (p0) jump .Lhmx_zero }
+{% endif -%}
 {% if vtcm_window > 0 -%}
 // VTCM contents at reset are implementation-defined (hexagon-sim and QEMU
 // differ), and the checkpoint checksums the window: write it explicitly.
@@ -310,6 +325,12 @@ hlx_src:
     .word lcg3
     .set lcg3, (lcg3 * 1664525 + 1013904223) & 0xffffffff
     .endr
+{% endif -%}
+{% if hmx -%}
+.balign 8
+.globl hmx_src
+hmx_src:
+{{ hmx_data }}
 {% endif -%}
 {{ state_data }}
 // 64 KiB-aligned so bit-reversed addressing stays inside the region.

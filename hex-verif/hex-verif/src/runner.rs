@@ -238,6 +238,7 @@ fn run_single_iteration(
         hvx: recipe.hvx,
         hlx: recipe.hlx,
         hmx: recipe.hmx,
+        hvx_fp: recipe.hvx_fp,
         checkpoints: recipe.num_iterations,
         extra_words: hex_prog::template::extra_words_for(&recipe),
         timeout: config.timeout,

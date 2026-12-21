@@ -97,6 +97,8 @@
 pub mod blocks;
 pub mod control_flow;
 pub mod dump;
+pub mod hlx;
+pub mod hmx;
 pub mod recipe;
 pub mod recipe_file;
 pub mod skip_list;

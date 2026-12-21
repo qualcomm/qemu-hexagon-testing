@@ -68,6 +68,8 @@ pub struct RunSpec {
     pub hlx: bool,
     /// Program uses HMX (`-mhmx`).
     pub hmx: bool,
+    /// Program uses the HVX floating point forms (`-mhvx-ieee-fp -mhvx-qfloat`).
+    pub hvx_fp: bool,
     /// Checkpoints the program passes (= body iterations).
     pub checkpoints: usize,
     /// Words after `mem_crc` to read at each checkpoint (thread dumps).
@@ -89,6 +91,9 @@ pub fn build(spec: &RunSpec, asm: &Path, elf: &Path) -> Result<bool> {
     ]);
     if spec.hvx {
         cmd.arg("-mhvx");
+        if spec.hvx_fp {
+            cmd.args(["-mhvx-ieee-fp", "-mhvx-qfloat"]);
+        }
     }
     if spec.hlx {
         cmd.arg("-mhlx");
@@ -135,6 +140,9 @@ pub fn validate_packets(spec: &RunSpec, work_dir: &Path, packets: &[String]) -> 
     ]);
     if spec.hvx {
         cmd.arg("-mhvx");
+        if spec.hvx_fp {
+            cmd.args(["-mhvx-ieee-fp", "-mhvx-qfloat"]);
+        }
     }
     if spec.hlx {
         cmd.arg("-mhlx");

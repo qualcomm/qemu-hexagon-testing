@@ -5,7 +5,7 @@
 #   REF       sim (default, hexagon-sim: the authoritative reference) | sdk (the SDK's QEMU)
 #   QEMU      QEMU under test        (required: path to qemu-system-hexagon)
 #   INSTSET   instruction database   (default: test_run_sept20_93f5afbe76/instructions.json)
-#   RECIPES   glob of recipe names   (default: *)
+#   RECIPES   glob of recipe names   (default: * except the v79/v85 recipes 33-37, see run_v85.sh)
 #   N, P, T   iterations, packets per program, threads (default 60, 30, 8)
 #   SEED      base seed (default: random per recipe, printed in each log)
 #   OUT       results directory      (default: results)
@@ -32,6 +32,7 @@ seed_args=()
 fail=0
 for r in recipes/${RECIPES:-*}.toml; do
   n=$(basename "$r" .toml)
+  [ -z "${RECIPES:-}" ] && case "$n" in 3[3-7]_*) continue ;; esac
   "${BIN:-./target/release/hex-verif}" \
     --instset "$INSTSET" --recipe "$r" \
     --toolchain "$SDK/tools/HEXAGON_Tools/19.0.04" \

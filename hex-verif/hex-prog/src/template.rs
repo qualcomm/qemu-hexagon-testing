@@ -67,11 +67,27 @@ const VTCM_WINDOW: usize = 1024;
 const VTCM_HLX_INIT: u32 = VTCM_BASE + 0x1_0000;
 /// ... and the copy `hlx_dump_all` makes of them at every checkpoint,
 /// followed by the scratch area of the `hlx_mem` blocks.
-const VTCM_HLX_DUMP: u32 = VTCM_BASE + 0x1_8000;
+const VTCM_HLX_DUMP: u32 = crate::hlx::VTCM_HLX_DUMP;
 /// Checksum words `hlx_dump_all` writes after `mem_crc`: one for each 2 KiB
 /// block of the dump area (15 registers and eight scratch vectors). The
 /// harness reports them as `thr0`..`thr22`.
 pub const HLX_CRC_WORDS: usize = 23;
+
+/// The seed data of the HMX window as `.word` lines (empty without HMX).
+fn hmx_data(recipe: &Recipe) -> String {
+    if !recipe.hmx {
+        return String::new();
+    }
+    let mut rng = StdRng::seed_from_u64(recipe.seed ^ 0x0068_6d78_696d_6167);
+    let words = crate::hmx::image_words(&mut rng);
+    words
+        .chunks(8)
+        .map(|c| {
+            let w: Vec<String> = c.iter().map(|w| format!("{:#x}", w)).collect();
+            format!("    .word {}\n", w.join(","))
+        })
+        .collect()
+}
 
 /// Words after `mem_crc` the harness reads for `recipe`.
 pub fn extra_words_for(recipe: &Recipe) -> usize {
@@ -98,6 +114,12 @@ struct TestProgramTemplate<'a> {
     hmx: bool,
     /// Seed of the LCG that fills the initial L registers.
     hlx_seed: u32,
+    /// HMX window: seed data (`.word` lines), its size and the size of the
+    /// zeroed rest in double-words, and the window's address.
+    hmx_data: String,
+    hmx_image_dwords: usize,
+    hmx_zero_dwords: usize,
+    hmx_base: String,
     hlx_crc_words: usize,
     hlx_init_addr: String,
     hlx_dump_addr: String,
@@ -361,6 +383,13 @@ impl<'a> ProgramGenerator<'a> {
                 slot: 1,
             });
         }
+        if recipe.hmx {
+            crc_regions.push(CrcRegion {
+                sym: format!("{:#x}", crate::hmx::VTCM_HMX_BASE),
+                dwords: crate::hmx::HMX_SIZE / 8,
+                slot: 3,
+            });
+        }
         if recipe.hvx && recipe.synth.allow_hvx_gather_scatter {
             crc_regions.push(CrcRegion {
                 sym: format!("{:#x}", VTCM_BASE),
@@ -433,6 +462,10 @@ impl<'a> ProgramGenerator<'a> {
             hlx: recipe.hlx,
             hmx: recipe.hmx,
             hlx_crc_words: HLX_CRC_WORDS,
+            hmx_data: hmx_data(recipe),
+            hmx_image_dwords: crate::hmx::IMAGE_BYTES / 8,
+            hmx_zero_dwords: (crate::hmx::HMX_SIZE - crate::hmx::IMAGE_BYTES) / 8,
+            hmx_base: format!("{:#x}", crate::hmx::VTCM_HMX_BASE),
             hlx_init_addr: format!("{:#x}", VTCM_HLX_INIT),
             hlx_dump_addr: format!("{:#x}", VTCM_HLX_DUMP),
             hlx_seed: StdRng::seed_from_u64(recipe.seed ^ 0x0068_6c78_696e_6974).gen(),
@@ -555,6 +588,13 @@ impl<'a> ProgramGenerator<'a> {
                 BlockKind::parse(b).with_context(|| format!("unknown block family '{}'", b))?;
             // HVX families need HVX data; ignore them in scalar recipes.
             if matches!(kind, BlockKind::HvxMemForms) && !recipe.hvx {
+                continue;
+            }
+            // HMX blocks need the unit enabled and their VTCM window set up.
+            if matches!(kind, BlockKind::Hmx) && !recipe.hmx {
+                continue;
+            }
+            if matches!(kind, BlockKind::HlxMem) && !recipe.hlx {
                 continue;
             }
             block_kinds.push(kind);
