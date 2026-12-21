@@ -1,0 +1,28 @@
+# Families the default skip list used to drop: FP convert/make, decbin, cmpyi/cmpyr. Scalar FP results and USR flags are compared.
+# fmin/fmax and sfmpy:scale are in recipe 28: they differ between sim and QEMU and would hide everything here.
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+blocks = ["ctrl_regs"]
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "is cvi",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "syntax contains convert or syntax contains sfmake or syntax contains dfmake or syntax contains decbin or syntax contains cmpy or type is TypeALU32_2op or type is TypeALU32_3op"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]
