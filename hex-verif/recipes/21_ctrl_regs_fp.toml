@@ -1,0 +1,30 @@
+# Control-register transfers (usr incl. FP rounding mode, p3:0, ugp, cs0/1, m0/1, sa/lc) mixed with FP, multiply and saturating arithmetic
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+blocks = ["ctrl_regs"]
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "is cvi",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU64 or type is TypeS_2op or type is TypeS_3op or type is TypeM or type is TypeXTYPE"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

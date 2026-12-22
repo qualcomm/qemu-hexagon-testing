@@ -1,0 +1,6 @@
+*.swp
+target
+*.elf
+q6ss.cfg
+sim.lldb
+q.lldb

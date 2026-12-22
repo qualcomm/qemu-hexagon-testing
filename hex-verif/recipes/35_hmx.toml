@@ -1,0 +1,30 @@
+# HMX (ISA v85): activation/weight multiplies, converts and stores over a VTCM window, with scalar
+# ALU packets in between. The `hmx` blocks build every sequence (see hex-prog/src/hmx.rs); the
+# program enables the unit (SSR.XE2) and checksums the whole window at each checkpoint.
+# Needs `--isa-version v85`, `--instset instsets/hexagon_v85.json` and a QEMU with HMX.
+[generation]
+num_packets = 80
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 3
+blocks = ["hmx"]
+
+[synthesis.compiler]
+hmx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

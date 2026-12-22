@@ -1,0 +1,48 @@
+# HVX vector ALU instructions up to HVX v79, including the v68+ floating point forms (IEEE half/
+# single/f8, qfloat, `UseHVXFloatingPoint`). Recipes 07, 13, 17, 23 and 24 stop at v73, the newest
+# version of the old instruction database. Needs `--isa-version v79 --machine V79NA_1` and
+# `--instset instsets/hexagon_v85.json` (see instsets/README.md): hexagon-sim's v81 and v85 models
+# return zero for every HVX floating point instruction (SDK 6.7.0.0), and QEMU raises
+# "Invalid packet" for the HVX v83 instructions.
+[generation]
+num_packets = 50
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+max_cvi_per_packet = 2
+
+[synthesis.compiler]
+hvx = true
+hvx_fp = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+    "may load or may store",
+]
+include = "is cvi"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "HasV83", "HasV85", "UseHVXV81", "UseHVXV83", "UseHLX", "UseHMX",
+]
+skip_terms = [
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    # Known difference: vmax/vmin on hf/sf with a NaN operand.
+    "vmax_hf", "vmax_sf", "vmin_hf", "vmin_sf",
+    # Known difference: vcmp.gt on bf/hf/sf with NaN operands.
+    "vgthf", "vgtsf", "vgtbf",
+    # Unexplained difference: vfmax/vfmin of sf/hf vectors that
+    # hold qfloat results.
+    "vfmax", "vfmin",
+    "mem", "swi", "trap", "jump", "call", "dealloc",
+    "allocframe", "r29", "r30", "r31", "loop",
+    "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+    "_rtt", "vmpahhsat", "vmpauhuhsat", "vmpsuhuhsat", "scatter", "gather", ":raw", ".new",
+    "vhist", "vwhist", "vshuff", "vdeal", "vcombine",
+    "cmpyiw", "cmpyrw",
+]

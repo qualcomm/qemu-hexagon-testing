@@ -1,0 +1,35 @@
+# HVX histogram instructions (vhist, vwhist128/256 and masked forms). Kept apart from 23 because
+# the integ QEMU currently aborts on them (assert_vhist_tmp in gen_tcg_hvx.h), which would hide
+# every other result. Expect failures until that is fixed.
+[generation]
+num_packets = 20
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+max_cvi_per_packet = 1
+
+[synthesis.compiler]
+hvx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeCVI_HIST"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+    "_rtt", "vmpahhsat", "vmpauhuhsat", "vmpsuhuhsat", "scatter", "gather", ":raw", ".new",
+]

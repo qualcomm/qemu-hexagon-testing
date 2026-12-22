@@ -1,0 +1,35 @@
+# HLX memory forms (ISA v85): `L.tmp = mem(Rs)`, `mem(Rs) = L.new` and the predicated forms, in
+# `hlx_mem` blocks between HLX ALU packets. The vectors live in VTCM (hexagon-sim raises 0x26
+# elsewhere). See 33_hlx_alu.toml for the rest.
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 2
+blocks = ["hlx_mem"]
+
+[synthesis.compiler]
+hlx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "has HlxLR operand or has HlxLLR operand"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    # Known sim/QEMU difference: unsigned word to
+    # unsigned halfword saturating shifts by a negative amount of 32 or more.
+    "_uh_uw_",
+    # Known difference: lut4 in a packet with another HLX
+    # instruction. Recipe 34 runs lut4 in packets of its own.
+    "lut4",
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

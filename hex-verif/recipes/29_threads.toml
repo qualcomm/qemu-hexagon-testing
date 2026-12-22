@@ -1,0 +1,33 @@
+# Multiple hardware threads: main plus three more run their own register-only code (including FP and
+# saturating arithmetic, which set per-thread USR flags), update a shared counter with locked accesses and dump
+# their registers; the harness compares the dumps.
+[generation]
+num_packets = 60
+num_iterations = 2
+threads = 4
+
+[synthesis]
+max_packet_size = 4
+blocks = ["ctrl_regs"]
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "is cvi",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU64 or type is TypeS_2op or type is TypeS_3op or type is TypeM or type is TypeXTYPE"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

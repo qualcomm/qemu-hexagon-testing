@@ -1,0 +1,33 @@
+# Scalar ALU + forward jumps, predicated jumps, compound cmp-jumps
+[generation]
+num_packets = 50
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+allow_control_flow = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "is cvi",
+    "may load or may store",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+    "HasV81", "UseHVXV79", "UseHVXV81",
+    "UseHVXFloatingPoint", "UseHVXIEEEFP", "UseHVXQFloat",
+]
+skip_terms = [
+    # Known sim/QEMU differences, exercised in recipe 28:
+    # fmin/fmax with a signaling NaN, USR flags after sfmpy:scale.
+    "sfmin", "sfmax", "dfmin", "dfmax", ":scale",
+    "mem", "swi", "trap", "jump", "call", "dealloc",
+    "allocframe", "r29", "r30", "r31", "loop",
+    "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

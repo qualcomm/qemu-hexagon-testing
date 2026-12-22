@@ -1,0 +1,35 @@
+# HLX (ISA v85): every L-register instruction with register/immediate operands. Needs
+# `--isa-version v85` and `--instset instsets/hexagon_v85.json`; the program enables the
+# coprocessor itself, loads L0-L14 with seed-derived data and checksums them at each checkpoint
+# (L15 is the scratch register of the dump).
+[generation]
+num_packets = 60
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 4
+
+[synthesis.compiler]
+hlx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "has HlxLR operand or has HlxLLR operand"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    # Known sim/QEMU difference: unsigned word to
+    # unsigned halfword saturating shifts by a negative amount of 32 or more.
+    "_uh_uw_",
+    # Known difference: lut4 in a packet with another HLX
+    # instruction. Recipe 34 runs lut4 in packets of its own.
+    "lut4",
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]
