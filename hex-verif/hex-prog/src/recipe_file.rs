@@ -167,6 +167,8 @@ pub struct GenerationConfig {
     pub num_packets: Option<usize>,
     /// Body-loop iterations (default: 3).
     pub num_iterations: Option<usize>,
+    /// VTCM base address of the machine. See [`Recipe::vtcm_base`].
+    pub vtcm_base: Option<u32>,
     /// ISA version for compilation, e.g. `"v73"` (default: `"v73"`).
     pub isa_version: Option<String>,
     /// Hardware threads, 1-4 (default: 1). See [`Recipe::threads`].
@@ -359,7 +361,10 @@ impl RecipeFile {
                     .and_then(|s| s.blocks.clone())
                     .unwrap_or_default();
                 for b in &blocks {
-                    if crate::blocks::BlockKind::parse(b).is_none() {
+                    let feature_off = b
+                        .strip_prefix("-hmx:")
+                        .is_some_and(|n| crate::hmx_ext::feature_bit(n).is_some());
+                    if !feature_off && crate::blocks::BlockKind::parse(b).is_none() {
                         anyhow::bail!("unknown block family '{}' in [synthesis] blocks", b);
                     }
                 }
@@ -472,6 +477,11 @@ impl RecipeFile {
         Ok(Recipe {
             num_packets,
             num_iterations,
+            vtcm_base: self
+                .generation
+                .as_ref()
+                .and_then(|g| g.vtcm_base)
+                .unwrap_or(defaults.vtcm_base),
             threads,
             direct_dump: false,
             states,

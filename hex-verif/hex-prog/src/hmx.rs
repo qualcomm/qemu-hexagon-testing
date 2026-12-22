@@ -29,7 +29,9 @@ use rand::Rng;
 
 /// Where the HMX window starts: VTCM base plus 256 KiB (clear of the
 /// gather/scatter window and of the HLX areas).
-pub const VTCM_HMX_BASE: u32 = 0xd900_0000 + 0x4_0000;
+pub const VTCM_HMX_BASE: u32 = 0xd900_0000 + HMX_OFFSET;
+/// Offset of the window from the VTCM base.
+pub const HMX_OFFSET: u32 = 0x4_0000;
 /// Size of the window in bytes.
 pub const HMX_SIZE: usize = 0x8000;
 /// Bytes at the start of the window that hold seed data.
@@ -109,7 +111,7 @@ fn fp16(rng: &mut StdRng, lo: u16, hi: u16) -> u16 {
 
 /// Spatial mask bits as they appear in `Rt`/`Rs`: mask[4:1] at [10:7] and
 /// mask[0] at [1].
-fn sm_bits(mask: u32) -> u32 {
+pub(crate) fn sm_bits(mask: u32) -> u32 {
     ((mask >> 1) << 7) | ((mask & 1) << 1)
 }
 

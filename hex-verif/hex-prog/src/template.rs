@@ -425,7 +425,7 @@ impl<'a> ProgramGenerator<'a> {
         }
         if recipe.hmx {
             crc_regions.push(CrcRegion {
-                sym: format!("{:#x}", crate::hmx::VTCM_HMX_BASE),
+                sym: format!("{:#x}", recipe.vtcm_base + crate::hmx::HMX_OFFSET),
                 dwords: crate::hmx::HMX_SIZE / 8,
                 slot: 3,
             });
@@ -514,7 +514,7 @@ impl<'a> ProgramGenerator<'a> {
             dma_data: dma_data(recipe),
             hmx_image_dwords: crate::hmx::IMAGE_BYTES / 8,
             hmx_zero_dwords: (crate::hmx::HMX_SIZE - crate::hmx::IMAGE_BYTES) / 8,
-            hmx_base: format!("{:#x}", crate::hmx::VTCM_HMX_BASE),
+            hmx_base: format!("{:#x}", recipe.vtcm_base + crate::hmx::HMX_OFFSET),
             hlx_init_addr: format!("{:#x}", VTCM_HLX_INIT),
             hlx_dump_addr: format!("{:#x}", VTCM_HLX_DUMP),
             hlx_seed: StdRng::seed_from_u64(recipe.seed ^ 0x0068_6c78_696e_6974).gen(),
@@ -632,7 +632,23 @@ impl<'a> ProgramGenerator<'a> {
         }
 
         let mut block_kinds = Vec::new();
-        for b in &recipe.synth.blocks {
+        // `-hmx:NAME` entries switch off features of the `hmx_all` family.
+        let mut hmx_off = 0u64;
+        for name in recipe
+            .synth
+            .blocks
+            .iter()
+            .filter_map(|b| b.strip_prefix("-hmx:"))
+        {
+            hmx_off |= crate::hmx_ext::feature_bit(name)
+                .with_context(|| format!("unknown HMX feature '{}'", name))?;
+        }
+        for b in recipe
+            .synth
+            .blocks
+            .iter()
+            .filter(|b| !b.starts_with("-hmx:"))
+        {
             let kind =
                 BlockKind::parse(b).with_context(|| format!("unknown block family '{}'", b))?;
             // HVX families need HVX data; ignore them in scalar recipes.
@@ -641,6 +657,9 @@ impl<'a> ProgramGenerator<'a> {
             }
             // HMX blocks need the unit enabled and their VTCM window set up.
             if matches!(kind, BlockKind::Hmx) && !recipe.hmx {
+                continue;
+            }
+            if matches!(kind, BlockKind::HmxAll { .. }) && !recipe.hmx {
                 continue;
             }
             if matches!(kind, BlockKind::HlxMem) && !recipe.hlx {
@@ -656,6 +675,15 @@ impl<'a> ProgramGenerator<'a> {
                 BlockKind::DmaExt(_) => match dma_version(recipe) {
                     v if crate::dma::has_ext(v) => BlockKind::DmaExt(v),
                     _ => continue,
+                },
+                BlockKind::HmxAll { .. } => BlockKind::HmxAll {
+                    arch: recipe
+                        .isa_version
+                        .trim_start_matches('v')
+                        .parse()
+                        .context("ISA version for hmx_all")?,
+                    off: hmx_off,
+                    base: recipe.vtcm_base + crate::hmx::HMX_OFFSET,
                 },
                 k => k,
             };

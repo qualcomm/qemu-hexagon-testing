@@ -100,6 +100,7 @@ pub mod dma;
 pub mod dump;
 pub mod hlx;
 pub mod hmx;
+pub mod hmx_ext;
 pub mod recipe;
 pub mod recipe_file;
 pub mod skip_list;

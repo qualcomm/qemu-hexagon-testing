@@ -48,6 +48,9 @@ pub enum BlockKind {
     /// HMX multiply/convert/store sequences over a VTCM window
     /// ([`crate::hmx`]); needs `hmx = true`.
     Hmx,
+    /// Every HMX form ([`crate::hmx_ext`]) for one ISA version; `off`
+    /// disables features.
+    HmxAll { arch: u32, off: u64, base: u32 },
     /// User DMA sequences over a data area ([`crate::dma`]). The number is
     /// the DMA engine version of the core, which decides the descriptor
     /// types ([`crate::dma::version_for_isa`]); [`BlockKind::parse`] leaves
@@ -70,6 +73,11 @@ impl BlockKind {
             "hvx_mem_forms" => Self::HvxMemForms,
             "faults" => Self::Faults,
             "hmx" => Self::Hmx,
+            "hmx_all" => Self::HmxAll {
+                arch: 0,
+                off: 0,
+                base: 0,
+            },
             "hlx_mem" => Self::HlxMem,
             "dma" => Self::Dma(0),
             "dma_ext" => Self::DmaExt(0),
@@ -256,6 +264,7 @@ pub fn gen_block(kind: BlockKind, rng: &mut StdRng, hvx: bool) -> Block {
         BlockKind::HvxMemForms => hvx_mem_block(rng),
         BlockKind::Faults => fault_block(rng, hvx),
         BlockKind::Hmx => crate::hmx::gen_block(rng),
+        BlockKind::HmxAll { arch, off, base } => crate::hmx_ext::gen_block(rng, arch, off, base),
         BlockKind::HlxMem => crate::hlx::gen_block(rng),
         BlockKind::Dma(version) => crate::dma::gen_block(rng, version),
         BlockKind::DmaExt(version) => crate::dma::gen_ext_block(rng, version),

@@ -1,0 +1,29 @@
+# HMX, every form (hex-prog/src/hmx_ext.rs), for any HMX ISA version (--isa-version v68..v85).
+# Switch features off with "-hmx:NAME" entries in `blocks`.
+[generation]
+num_packets = 80
+num_iterations = 3
+
+[synthesis]
+max_packet_size = 3
+# odd_chan is off: the manual requires channel ranges in steps of 8.
+blocks = ["hmx_all", "-hmx:odd_chan"]
+
+[synthesis.compiler]
+hmx = true
+
+[filters]
+exclude = [
+    "is solo",
+    "is call or is return",
+    "has side_effects",
+    "is predicated_new",
+    "type is TypeJ or type is TypeCJ or type is TypeNCJ or type is TypeCR",
+]
+include = "type is TypeALU32_2op or type is TypeALU32_3op or type is TypeALU32_ADDI or type is TypeALU64"
+blocked_features = [
+    "UseAudio", "UseCompound", "UseCabac", "UseZReg",
+]
+skip_terms = [
+    "mem", "swi", "trap", "jump", "call", "dealloc", "allocframe", "r29", "r30", "r31", "loop", "nmi", "stop", "rte", "wait", ":deprecated", "tlbmatch",
+]

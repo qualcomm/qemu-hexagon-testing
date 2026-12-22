@@ -54,6 +54,10 @@ pub struct Recipe {
     pub num_packets: usize,
     /// Number of iterations for the body loop.
     pub num_iterations: usize,
+    /// Where the machine maps VTCM. It differs between core models
+    /// (`0xd9000000`, or `0xd8400000` on v68n_1024 and v81dgb_1); used by
+    /// the `hmx_all` family and the windows the template sets up for it.
+    pub vtcm_base: u32,
     /// Hardware threads that run (T0 plus `threads - 1` started from `main`).
     ///
     /// The extra threads run register-only code of their own, update a shared
@@ -273,6 +277,7 @@ impl Default for Recipe {
         Self {
             num_packets: 10,
             num_iterations: 3,
+            vtcm_base: 0xd900_0000,
             threads: 1,
             direct_dump: false,
             states: Vec::new(),
